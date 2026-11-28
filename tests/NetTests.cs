@@ -544,7 +544,7 @@ namespace HallowNet.Tests
             c.E.Tick(); c.E.Pings.ProbeAll(); c.E.Tick();
             Ok(c.E.Net is FakeNet && c.E.Pinger is FakePinger && c.E.Helper.TestMode, "controller in test mode uses the fake network and never elevates");
             var ping = c.Command("ping");
-            Ok(ping.StartsWith("ok ") && ping.Contains("\"app\":\"Net\"") && ping.Contains("\"version\":\"1.0\""), "pipe: ping");
+            Ok(ping.StartsWith("ok ") && ping.Contains("\"app\":\"Net\"") && ping.Contains("\"version\":\"" + HallowNet.Program.Version + "\""), "pipe: ping");
             var status = c.Command("status");
             Ok(status.StartsWith("ok ") && status.Contains("\"downKBps\"") && status.Contains("\"pingMs\"") && status.Contains("\"helper\":false"), "pipe: status has the numbers");
             Ok(!Regex.IsMatch(status, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}") && !Regex.IsMatch(status, "[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}", RegexOptions.IgnoreCase) && !status.Contains("Made-up network") && !status.Contains("VALORANT") && !status.ToLowerInvariant().Contains("firefox") && !status.Contains("192.168"), "pipe: status - no IP addresses, no Wi-Fi name, no app names");

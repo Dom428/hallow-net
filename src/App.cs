@@ -23,14 +23,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Net")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("What your connection is really doing: speeds, apps, ping, and whether it's your Wi-Fi, your internet or the game")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace HallowNet
 {
     public static class Program
     {
-        public const string Version = "1.0";
+        public const string Version = "1.0.1";
         [STAThread]
         public static int Main(string[] args)
         {
