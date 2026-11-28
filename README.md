@@ -1,0 +1,214 @@
+# Hallow Net
+
+**What your connection is really doing - for gamers on Windows 11.** Live download / upload per adapter, which apps are online
+(and, if you switch on the optional helper, how much each one uses), ping / jitter / loss to your router, your DNS server, a public
+target and **the game's server**, a one-click **"Is it my Wi-Fi, my internet or the game?"** check, alerts that never pop up over a
+game, and 24 hours of history. Part of the Hallow family: it lives in the tray (or in Hallow Hub's one Hallow icon), follows
+theme.json light / dark and the Hallow accent, talks to the other Hallow apps over the family pipe, and keeps everything on this PC.
+
+Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
+you switch it on and say yes at Windows' prompt.
+
+## Features
+
+1. **Overview** - live download / upload graph (5 minutes) for the adapter that faces the internet, and a small graph for every adapter
+   with this session's totals. The public-facing adapter (and the physical one underneath when a VPN is up), **Wi-Fi details** when
+   you're on Wi-Fi - shown as "Wi-Fi" + signal %, RSSI, band, channel, link rates and the Wi-Fi standard; the network name (SSID) only if
+   you tick "Show the Wi-Fi network's name" - Ethernet link speed, **Hallow VPN** (connected / protocol / server, from its status.json)
+   and **Hallow Torrents** (down / up, from its status.json), and whether a game is running.
+2. **Apps** - every app with network connections right now (TCP / UDP tables -> process -> app, one row per app however many processes),
+   its icon, TCP / UDP / remote host counts; with the helper on, live down / up per app and this session's totals. Sort by connections,
+   download, upload, session total or name. Click an app for its **remote ends** (addresses as numbers; **reverse DNS only when you click
+   "Look up names"**), live speed per remote end (helper), and **"Ping this"** to make any address the game target.
+3. **Ping / jitter / loss** - once a second, continuously, to your router (default gateway), your DNS server, a public target (1.1.1.1
+   by default - change it or switch it off) and **the game's server** while a game runs. Per target: p50, p95, jitter (mean absolute
+   difference between consecutive replies), loss %, spikes; a 5-minute graph with p50 / p95 lines and a **spike marker** (a reply at
+   least 80 ms - adjustable - above the usual *and* at least double it, or 3 losses in a row). A server that never answers ping is shown
+   as "doesn't answer ping", never as 100% loss.
+4. **"Is it my Wi-Fi, my internet or the game?"** - one click, 20 seconds: a tiny traceroute (TTL-limited pings) finds your ISP's first
+   router, then your router, that ISP hop, the public target and the game's server are pinged side by side twice a second, and the result
+   says where latency or loss **starts**, in plain words: *It's your Wi-Fi* / *between your PC and your router* / *your internet connection
+   (your ISP)* / *out on the internet, past your ISP* / *the game's server* / *all good* / *the VPN adds N ms* / *nothing answered*. With
+   Hallow VPN connected it also pings the public target **from the physical adapter's address (outside the tunnel)** and reports what the VPN
+   adds; if the VPN's kill switch blocks that, it says so instead of guessing.
+5. **Alerts** - Windows toasts (AppUserModelID `Hallow.Net` on Hallow Net's own Start menu shortcut, like Hallow Gear; tray balloon or
+   Hub's `notify` as fallback) - **never while a game or any full-screen app runs**: then everything goes on the Timeline and you get one
+   summary when the game ends ("While you played VALORANT: 3 ping spikes, 1 big download..."). Rules: ping spikes and packet loss while
+   gaming; **"something started a big download while you're gaming"** (5 s above 2 MB/s, adjustable) - naming the app with the helper,
+   adapter-level ("download traffic jumped to 6 MB/s") without it; losing packets / connection dropped outside games. Modes: toasts /
+   only a summary after games / **no alerts at all** (the Timeline still records).
+6. **History** - the last 24 hours, one row a minute: ping p95 and loss to the main target, average down / up, and whether a game ran -
+   in `%LOCALAPPDATA%\HallowNet\history.csv`, never sent anywhere. The Timeline (spikes, loss, downloads, network changes, checks) is kept
+   24 hours in `timeline.csv` next to it.
+
+## How it measures
+
+The family rule is that Hallow apps run **without admin**. What Windows gives a normal user, and what it doesn't:
+
+| What | API | Admin? | Used for |
+|---|---|---|---|
+| Adapter byte counters | `GetIfTable2` (`MIB_IF_ROW2` - 64-bit `InOctets` / `OutOctets`) | no | speeds per adapter, every second |
+| Adapter names, kinds, gateways, DNS, link speed | `NetworkInterface` (GetAdaptersAddresses) | no | Overview, ping targets |
+| Which adapter faces the internet | `GetBestInterface(<public target>)` - a routing-table lookup, no packet | no | the "active" graph |
+| Who has connections | `GetExtendedTcpTable` / `GetExtendedUdpTable` (`*_OWNER_PID`) | no | Apps; TCP gives remote addresses, **UDP only the local port** |
+| TCP bytes per connection | `GetPerTcpConnectionEStats` | **reading no, enabling yes** (`SetPerTcpConnectionEStats` needs admin) | read-only, only if something else already switched collection on |
+| Bytes per app, all protocols, UDP remote ends | ETW `Microsoft-Windows-Kernel-Network` real-time session | **yes** (or Performance Log Users) | the optional helper |
+| Ping, TTL-limited probes, source-bound probes | `IcmpSendEcho2Ex` (IPv4), `Icmp6SendEcho2` via .NET `Ping` (IPv6) | no | Ping, Diagnose |
+| Wi-Fi signal / PHY / rates / channel / RSSI | `WlanQueryInterface`; band from `WlanGetNetworkBssList`'s centre frequency for the connected BSSID | no, **but** Windows 11 withholds Wi-Fi details from desktop apps when location access is off | Overview |
+
+**Decisions:**
+
+- **Without the helper (the default):** speeds per adapter, the public-facing adapter, every ping, Diagnose, the Wi-Fi details Windows
+  allows, and **connections per app without bytes**. Per-app *speed* isn't available to a normal user, and Hallow Net says so on the Apps
+  page instead of estimating. If extended TCP statistics happen to be switched on already (some admin tools do it), Hallow Net reads
+  them (TCP over IPv4 only, bytes since each connection opened) - it never switches them on, because that needs admin and changes a
+  system-wide setting.
+- **Per-app bandwidth (optional helper)** - see below. Chosen over enabling TCP ESTATS because ETW covers UDP (games, voice), IPv6 and
+  every process, gives the **UDP game server's address**, and changes no system setting (the trace ends when the helper exits).
+- **The game's server:** while a game runs (same detection as Hallow Display / Mixer: an exe in a game library folder), its remote ends
+  are ranked: with the helper, **the public address the game sends the most UDP to** (the match server; DNS / NTP / STUN ports and LAN
+  addresses are skipped); without it, the game's established TCP connections to public addresses, non-web ports first - honestly labelled
+  "may be the match server, may be matchmaking", and HTTPS-only connections are labelled "probably a login or store server". Without the
+  helper a UDP-only game shows "no server found" with the two ways out: switch on the helper, or pick an address in Apps > the game >
+  Ping this.
+- **Honesty in Diagnose:** routers answer TTL-expired probes on a slow path, so a hop that looks slow or lossy only counts when the hops
+  after it share the problem. Thresholds: router p95 >= 30 ms on Wi-Fi (10 ms wired), loss >= 2%, jitter >= 8 ms (4 ms wired); later
+  segments count what they *add* (>= 40 ms p95, >= 2-3% loss, >= 10 ms jitter) and only when it carries on downstream. A far but steady
+  game server (high but flat ping) is not called a fault.
+- **Spikes:** a reply >= the usual + 80 ms (adjustable) and >= 2x the usual, where "usual" is the median of the previous 30 replies (needs
+  5); or 3 losses in a row.
+- **Rates from counters:** 64-bit counters (`GetIfTable2`); a counter that goes backwards is a wrap only if that's plausible for its width
+  and the link speed (x1.5), otherwise a reset - that second gets **no reading** instead of a fake spike. Adapters that vanish (USB pulled,
+  tunnel closed) are dropped; new ones start from a fresh baseline; switching the active adapter is noted on the Timeline.
+
+Verified on this PC during development (read-only, numbers only): the `GetIfTable2` counters equal .NET's own statistics for the same
+adapters (0 KB apart), the routing lookup picks the VPN tunnel when it's up and Hallow Net finds the physical adapter underneath, 5/5
+pings to the default gateway (p50 0.5 ms), TTL-1 probe OK, 140 TCP rows / 69 UDP endpoints read, extended TCP statistics off on 20 of 20
+connections (as expected). The helper's ETW *consumer* code (OpenTrace / ProcessTrace / `EVENT_RECORD` offsets) was checked by reading
+two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); the session properties block was accepted by
+`StartTrace` (`--etw-selfcheck`, which stops the empty session at once).
+
+## The per-app helper and UAC - honestly
+
+- **You switch it on** (Settings > Per-app bandwidth): "When I turn it on" (one UAC prompt per Hallow Net session) or "Ask each time
+  Hallow Net starts" (a UAC prompt at every start - **deferred while a game or full-screen app runs**, because the prompt would pull you out
+  of the game). Off by default. **Nothing elevates silently**: no service, no driver, no scheduled task, no auto-elevation trick.
+- What runs: `HallowNet.exe --helper <pipe> <token> <pid>` started with ShellExecute's `runas` verb - Windows shows its prompt, you
+  answer. Saying no leaves it off ("You said no at the Windows prompt").
+- What it does: one ETW session (`HallowNet-PerApp`) with only the Kernel-Network provider (IPv4 + IPv6 keywords), sums bytes per process
+  ID and keeps the busiest 6 remote ends per process, and writes one small text frame a second (`p <pid> <in> <out>`, `r <pid> <t|u>
+  <address> <port> <in> <out>`) to Hallow Net. It sees **traffic counts and addresses only, never contents**.
+- The pipe: **Hallow Net creates it** (random name, one-time 128-bit token the helper must echo), DACL = **only your Windows user**
+  (allow) + **network logons denied**, no inherited entries. The helper reads nothing from it except `stop`. Arguments are validated
+  strictly (pipe-name and token patterns, a PID) before anything else.
+- Lifetime: exits when you turn it off, when Hallow Net exits (it waits on Hallow Net's process handle), when the pipe breaks, or after
+  6 hours - and stops its ETW session on the way out. If it ever crashes, the next helper start stops the stale session first; otherwise
+  Windows drops it at the next reboot.
+- **Limits:** if your account isn't an administrator, UAC asks for another account's password and the elevated helper then runs as that
+  other user - it can't open your pipe (only your user may), so it stops and Hallow Net says the helper stopped. ETW events attribute some
+  traffic to `System` (PID 4) or `svchost` - shown as such. The helper's real ETW session was **not run during development** (the safety
+  rules forbid starting the elevated helper); its parsing, totals, protocol and pipe were tested with made-up events in-process, and its
+  ETW structs were checked as described above. Treat per-app bandwidth as **beta** until it has been run on a real game.
+- Note seen on the development PC: the account is a member of **Performance Log Users**, which may start ETW sessions without
+  elevation. Hallow Net 1.0 still goes through UAC (it doesn't rely on group membership); see ROADMAP.
+
+## Privacy
+
+- Everything Hallow Net measures stays on this PC. History and Timeline are in `%LOCALAPPDATA%\HallowNet` (local, never roams); history
+  is numbers per minute only - **no addresses, no names**. The Timeline has the words you see (it may name an app or game).
+- **Packets Hallow Net sends itself:** ICMP echoes to your router, your DNS server, the public target (1.1.1.1 unless you change it or
+  switch it off) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
+  you click "Look up names"**; the daily update check on GitHub (asks before installing). Nothing else - no telemetry, no speed test server.
+- The Wi-Fi network name is never saved and only shown when you tick "Show the Wi-Fi network's name" (off by default). Hallow Net never
+  turns on location access to get Wi-Fi details.
+- Other Hallow apps see **numbers only** (pipe `status` and status.json): ping, p95, jitter, loss, down / up KB/s, which target is the
+  main one ("game" / "public" / "router"), helper on / off, whether a game target exists, adapter kind ("wifi" / "ethernet" / "vpn"),
+  Wi-Fi signal %, VPN on / off, the last check's verdict word, alert count today. **Never an IP address, a Wi-Fi name or an app / game
+  name.**
+- Crash reports (`%APPDATA%\HallowNet\crashes`) hold only what broke - stay on this PC.
+
+## Hallow family
+
+- Single instance; tray icon (left click opens, menu: Open, Diagnose now, Ping, Settings, Quit) - or **Hallow Hub's one Hallow icon** when
+  Hub hosts it (`tray-host` checked every 5 s; balloons then go through Hub's `notify`).
+- **Pipe** `HallowFamily.Net.<user>` (this user only, never over the network) and `HallowNet.exe --cmd <line>` (exit 0 ok / 1 error /
+  2 not running):
+
+  | Command | Reply |
+  |---|---|
+  | `ping` | `ok {"app":"Net","version":"1.0","look":"dark"}` |
+  | `status` | `ok <the same JSON as status.json>` |
+  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings]` | `ok` |
+  | `diagnose` | `ok {"started":true,"running":true,"seconds":20}` (`started` false if one is already running; the result shows in the window, status.json's `verdict` gets the word) |
+  | `menu` / `invoke <id>` | Hub's tray menu: `open`, `diagnose`, `ping`, `settings` |
+  | `quit` | `ok` (stops the helper, saves history, exits) |
+
+- **status.json** in `%APPDATA%\HallowNet` (written every 5 s, atomically): `app, version, updated, running, pingMs, pingP95Ms, jitterMs,
+  lossPct, downKBps, upKBps, pingTarget, gameTarget, gaming, helper, helperState, adapter, wifiSignalPct, vpn, diagnosing, verdict,
+  alertsToday, trayHosted, look, lastCrash`.
+- Reads **Hallow VPN**'s `%APPDATA%\HallowVPN\status.json` (`running, connected, connecting, protocol, server, updated`; adapters named
+  "Hallow VPN" / "HallowNordLynx" are recognised as the VPN) and **Hallow Torrents**' `%APPDATA%\HallowTorrents\status.json` (`running,
+  downKBps, upKBps, active`). Files older than 2 minutes or `running: false` count as not running. They're never started or written.
+- theme.json light / dark + accent (`%APPDATA%\Hallow\theme.json`); own accent lime `#A3E048`; title bar follows light / dark.
+- Updates from GitHub releases of `Dom428/hallow-net` (asks first, checks SHA-256).
+- `--snap <folder>` renders every page in dark and light from made-up data.
+
+### What Hub, Setup and Remote need to add later (not done here)
+
+- **Hallow Hub**
+  - `src\Family.cs` - add `"Net"` to `FamilyTray.Newer` so it gets a submenu in a fixed place (generic pipe discovery already works:
+    Net answers `menu` / `invoke`). `Family.DataDir("Net")` is `%APPDATA%\HallowNet` (roaming, the default branch).
+  - `src\FamilyPage.cs` - `FamilyBoard.Layout`: `"Net"` in the gaming group; `Icon`: `"gauge-high"` (or `"heart-pulse"`); `Blurb`:
+    "Speeds, apps, ping - and whether it's your Wi-Fi, your internet or the game"; `WithSettings`: add `"Net"` (`open settings` works);
+    privacy filter `Allowed`: `{ "Net", new[] { "running b", "pingMs n", "pingP95Ms n", "jitterMs n", "lossPct n", "downKBps n", "upKBps n", "pingTarget s", "gameTarget b", "gaming b", "helper b", "helperState s", "adapter s", "wifiSignalPct n", "vpn b", "diagnosing b", "verdict s", "alertsToday n" } }`.
+  - Card: "ping 34 ms · 0% loss · 12.4 MB/s down", a "Diagnose" button (`diagnose`, greyed while `diagnosing`), the last `verdict` as a
+    word (wifi / home / isp / internet / game / vpn / good / offline). Hub's "playing" detection can reuse `gaming`.
+  - `FamilyRestart` restarts it after updates with `--tray` (send `quit` first: it stops the helper and saves the history).
+- **Hallow Setup**
+  - `src\Setup.cs` - `Apps`: `new HallowApp { Name = "Net", Icon = "gauge-high", Desc = "What your connection is really doing: speeds per adapter, apps online, ping / jitter / loss to the game's server, and a one-click Wi-Fi vs internet vs game check - no admin" }`;
+    repo `Dom428/hallow-net`; start with Windows = `"<exe>" --tray`.
+  - `src\icons\net.png` for the catalogue. `Uninstall.cs`: besides `%APPDATA%\HallowNet`, remove **`%LOCALAPPDATA%\HallowNet`**
+    (history.csv, timeline.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
+    package's `Uninstall.ps1` does both). Setup must **never** start the helper or pre-approve it.
+- **Hallow Remote** - a small "Net" panel from `status` (ping, loss, down / up, verdict) and a "Run the check" button (`diagnose`; poll
+  `status` until `diagnosing` is false, then show `verdict`). No addresses, Wi-Fi names or app names are available over the pipe, on
+  purpose - a per-app list on the phone would need an explicit opt-in in Net first. Never offer to turn the helper on remotely (it needs
+  the UAC prompt on the PC).
+- **Hallow VPN** (optional) - could read Net's `pingMs` / `lossPct` while connected to suggest a closer server; nothing required.
+
+## Build and test
+
+```powershell
+.\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
+.\build.ps1 -Tests   # also tests\NetTests.exe
+tests\NetTests.exe   # 178 checks, ~45 s
+HallowNet.exe --snap snaps        # dark + light PNGs of every page from made-up data (16 per look)
+HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
+HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
+```
+
+Test mode (`HALLOW_NET_TESTDIR` = data **and** history folder) uses a **fake network layer** (`FakeNet`: made-up adapters, apps, Wi-Fi
+and connection tables with documentation-range addresses; `FakePinger`: scripted replies and a scripted route), its own pipe and mutex,
+no tray, **no toasts** (they go to `notice.log`), no update check, and the helper **never elevates** (`--fake-etw` without `runas`; the
+tests run it in-process). The only real packets in the tests are ICMP echoes to `127.0.0.1` and `::1`. Tests cover: rate math (normal,
+32-/64-bit wraps, resets, impossible jumps, adapters appearing / vanishing / switching), ping statistics (p50 / p95 nearest rank, jitter,
+loss, spikes, no-reply), the classifier on synthetic hop data (Wi-Fi, wired home, ISP, ICMP-deprioritised hop ignored, internet, game,
+far-but-steady server, no-ping server, VPN overhead, kill switch, offline) and full 20-second runs on scripted networks, game-server
+picking from fake tables (with and without helper flows), table / Wi-Fi byte layouts, the helper (Kernel-Network payload parsing, totals,
+protocol round trip, malformed input, argument checks, pipe ACL, end-to-end over a real pipe, wrong token, parent exit, UAC "no"), alert
+queueing during games and modes, history roll-up and 24 h pruning, Hallow VPN / Torrents status.json reading, the engine end-to-end on
+a fake clock, pipe / status contents (no IPs, SSIDs or app names), and every page drawing in light and dark.
+
+## Honest limits
+
+- Without the helper there are **no per-app speeds** (Windows doesn't give them to normal users) and **UDP game servers can't be seen**.
+- ICMP isn't game traffic: some servers ignore ping, and some networks treat ICMP differently from UDP. Diagnose measures the path, not
+  the game's own protocol.
+- Wi-Fi details need Windows' location permission for desktop apps on Windows 11 24H2+; without it Hallow Net shows only "Wi-Fi" + the
+  link speed and explains why.
+- The band comes from the connected access point's frequency; without it (location off) it's guessed from the channel, and 6 GHz channel
+  numbers overlap 2.4 / 5 GHz ones.
+- Measuring "outside the VPN" needs the tunnel to allow traffic from the physical adapter's address; Hallow VPN's kill switch (correctly)
+  blocks it.
+- Wi-Fi parsing and the band lookup are tested on hand-made bytes; on the development PC the active link was Ethernet (under a VPN), so
+  they haven't been seen on a live Wi-Fi connection yet.

@@ -1,0 +1,329 @@
+// Hallow Net - the engine: once a second it reads the adapters (speeds), works out which adapter faces the internet, keeps the ping
+// targets right (router, DNS, public target, the game's server), looks at the connection tables when someone needs them, checks the
+// alert rules and feeds the 24-hour history. No WPF in here - the tests drive it with FakeNet / FakePinger and a fake clock.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+
+namespace HallowNet
+{
+    public class Engine : IDisposable
+    {
+        public readonly NetSettings S;
+        public readonly INet Net; public readonly IPinger Pinger; public readonly GameWatcher Games;
+        public readonly RateBook Rates = new RateBook();
+        public readonly PingBook Pings;
+        public readonly HelperHost Helper = new HelperHost();
+        public readonly AlertCenter Alerts = new AlertCenter();
+        public readonly HistoryBook History = new HistoryBook();
+        public Func<DateTime> Now = () => DateTime.Now;
+        public Func<bool> FullScreenNow = () => GameWatcher.FullscreenOn;
+        public Func<VpnState> VpnSource = Siblings.Vpn; public Func<TorrentsState> TorrentsSource = Siblings.Torrents;
+
+        public volatile List<AdapterInfo> AdapterList = new List<AdapterInfo>();
+        public volatile AdapterInfo Active, Physical;      // public-facing adapter; the physical one under a VPN (or the same)
+        public volatile WifiInfo Wifi;
+        public volatile VpnState Vpn = new VpnState(); public volatile TorrentsState Torrents = new TorrentsState();
+        public volatile List<AppRow> AppsNow = new List<AppRow>(); public DateTime AppsAt;
+        public volatile List<GameTarget> GameTargets = new List<GameTarget>(); public volatile GameTarget GameTarget;
+        public volatile string GameKey, GameName; public volatile bool FullScreen;
+        public bool Gaming { get { return GameKey != null || FullScreen; } }
+        public volatile bool WantApps;                      // the Apps page is open: tables every 2 s
+        public volatile DiagnosisRun Diag; public volatile Verdict LastVerdict;
+        public bool Diagnosing { get { var d = Diag; return d != null && d.Progress < 100; } }
+        public volatile bool EStatsOn; DateTime estatsChecked = DateTime.MinValue;
+        public long Ticks;
+
+        readonly Dictionary<int, Tuple<string, string>> names = new Dictionary<int, Tuple<string, string>>();
+        readonly List<Tuple<DateTime, List<FlowBytes>>> recentFlows = new List<Tuple<DateTime, List<FlowBytes>>>();
+        readonly List<double> mainSamples = new List<double>();
+        bool wasGaming, inLoss, offline; DateTime? lastSpikeSeen; DateTime lastSpikeEvent = DateTime.MinValue; int bigRun, offRun; string lastGameName;
+        readonly Dictionary<string, int> appBigRun = new Dictionary<string, int>(); readonly HashSet<string> bigRaised = new HashSet<string>(); DateTime lastAdapterBig = DateTime.MinValue;
+        bool vpnWas; int lastEvents;
+
+        public Engine(NetSettings s, INet net, IPinger pinger, IProcessSource procs)
+        {
+            S = s; Net = net; Pinger = pinger;
+            Games = new GameWatcher(procs);
+            Pings = new PingBook(pinger) { Now = () => Now(), SpikeMs = s.SpikeMs };
+            Pings.Sampled += (series, sample) => { if (series.Key == MainKey) lock (mainSamples) mainSamples.Add(sample.Ms); };
+            Helper.Frame += f => { lock (recentFlows) { recentFlows.Add(Tuple.Create(Now(), f.Flows)); recentFlows.RemoveAll(x => (Now() - x.Item1).TotalSeconds > 10); } };
+            Helper.Now = () => Now();
+            Alerts.Now = () => Now(); Alerts.Mode = () => S.Alerts;
+        }
+
+        // ================================================================ once a second
+        public void Tick()
+        {
+            var now = Now(); Ticks++;
+            List<AdapterInfo> ads; try { ads = Net.Adapters(); } catch { ads = new List<AdapterInfo>(); }
+            AdapterList = ads;
+            int idx = Net.PublicIndex(PublicIp ?? IPAddress.Parse("1.1.1.1"));
+            var act = ads.FirstOrDefault(a => a.Index == idx && a.Up && idx > 0);
+            Active = act;
+            Physical = act != null && act.Kind == Kinds.Vpn ? ads.FirstOrDefault(a => a.Up && (a.Kind == Kinds.WiFi || a.Kind == Kinds.Ethernet || a.Kind == Kinds.Cellular) && a.Gateway4 != null) ?? act : act;
+            Rates.Update(now, ads, act == null ? null : act.Id);
+            lock (Rates.All) { while (lastEvents < Rates.Events.Count) Alerts.Raise(EventKinds.Switch, "Network: " + Rates.Events[lastEvents++], false, Gaming); }
+            // offline / back
+            if (act == null) { if (++offRun == 5 && !offline) { offline = true; Alerts.Raise(EventKinds.Offline, "No connection to the internet.", true, Gaming); } }
+            else { if (offline) Alerts.Raise(EventKinds.Offline, "Connection back (" + act.KindWord + ").", false, Gaming); offline = false; offRun = 0; }
+
+            var gameBefore = GameKey;
+            if (Ticks % 5 == 1) Slow();
+            // the tables when the Apps page is open, every 5 s while a game runs (its server), and right away when a game starts
+            if ((WantApps && Ticks % 2 == 0) || (GameKey != null && (Ticks % 5 == 0 || GameKey != gameBefore)) || AppsAt == DateTime.MinValue) RefreshApps();
+            UpdateTargets();
+            CheckAlerts(now);
+            // history: the main target's pings this second, and the active adapter's speed
+            List<double> ps; lock (mainSamples) { ps = mainSamples.ToList(); mainSamples.Clear(); }
+            var utc = now.ToUniversalTime(); double d = Rates.ActiveDown.Last, u = Rates.ActiveUp.Last;
+            if (ps.Count == 0) History.AddSecond(utc, null, d, u, Gaming);
+            else for (int i = 0; i < ps.Count; i++) History.AddSecond(utc, ps[i], i == 0 ? d : double.NaN, i == 0 ? u : double.NaN, Gaming);
+        }
+
+        // every 5 seconds: Wi-Fi details, Hallow VPN / Torrents, the game
+        void Slow()
+        {
+            var ph = Physical;
+            try { Wifi = ph != null && ph.Kind == Kinds.WiFi ? Net.Wifi(ph, S.ShowNetworkName) : null; } catch { Wifi = null; }
+            try { Vpn = VpnSource() ?? new VpnState(); } catch { }
+            try { Torrents = TorrentsSource() ?? new TorrentsState(); } catch { }
+            if (Vpn.Connected != vpnWas) { Alerts.Raise(EventKinds.Vpn, Vpn.Connected ? "Hallow VPN connected" + (Vpn.Protocol != null ? " (" + Vpn.Protocol + ")" : "") + "." : "Hallow VPN disconnected.", false, Gaming); vpnWas = Vpn.Connected; }
+            try { Games.Poll(); } catch { }
+            GameKey = Games.Current; GameName = Games.CurrentName;
+            try { FullScreen = FullScreenNow(); } catch { FullScreen = false; }
+            if (Gaming && !wasGaming) { if (GameKey != null) Alerts.Raise(EventKinds.Game, GameName + " started.", false, true); bigRaised.Clear(); }
+            if (!Gaming && wasGaming) { Alerts.Raise(EventKinds.Game, (lastGameName ?? "The full-screen app") + " ended.", false, false); Alerts.GameEnded(lastGameName); GameTarget = null; GameTargets = new List<GameTarget>(); }
+            if (Gaming) lastGameName = GameName ?? lastGameName;
+            if (!Gaming) lastGameName = null;
+            wasGaming = Gaming;
+        }
+
+        // ================================================================ ping targets
+        public IPAddress PublicIp { get { IPAddress ip; return S.PublicOn && IPAddress.TryParse(S.PublicTarget ?? "", out ip) ? ip : null; } }
+        public IPAddress RouterIp { get { var p = Physical; return p == null ? null : p.Gateway4; } }
+        public IPAddress DnsIp
+        {
+            get
+            {
+                var a = Active; if (a == null || !S.PingDns) return null;
+                var d = a.Dns.FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork && !Addr.IsLoopback(x));
+                return d;
+            }
+        }
+        public IPAddress GameIp
+        {
+            get
+            {
+                IPAddress ip;
+                if (S.CustomTarget != null && IPAddress.TryParse(S.CustomTarget, out ip)) return ip;
+                var g = GameTarget; return S.PingGame && g != null ? g.Ip : null;
+            }
+        }
+        public void UpdateTargets()
+        {
+            Pings.SpikeMs = S.SpikeMs;
+            var r = RouterIp; Pings.Set(TargetKeys.Router, "Your router", r, null);
+            var d = DnsIp; Pings.Set(TargetKeys.Dns, d != null && r != null && d.Equals(r) ? "Your DNS (your router)" : "Your DNS server", d, null);
+            var p = PublicIp; Pings.Set(TargetKeys.Public, "Public target", p, null);
+            var g = GameIp; var custom = S.CustomTarget != null;
+            Pings.Set(TargetKeys.Game, custom ? "Your pick" : (GameName ?? "The game") + "'s server", g, custom ? "you" : GameTarget == null ? null : GameTarget.How);
+        }
+        // the target alerts and the history follow: the game's server (when it answers), else the public target, else the router
+        public string MainKey
+        {
+            get
+            {
+                var g = Pings.Get(TargetKeys.Game); if (g != null && !g.NoReply) return TargetKeys.Game;
+                if (Pings.Get(TargetKeys.Public) != null) return TargetKeys.Public;
+                return TargetKeys.Router;
+            }
+        }
+        public PingSeries Main { get { return Pings.Get(MainKey); } }
+
+        // ================================================================ apps
+        public Tuple<string, string> NameOf(int pid)
+        {
+            lock (names)
+            {
+                Tuple<string, string> t;
+                if (names.TryGetValue(pid, out t)) return t;
+                string path = null, n = null; try { n = Net.ProcessName(pid, out path); } catch { }
+                t = Tuple.Create(n, path); names[pid] = t; return t;
+            }
+        }
+        public void RefreshApps()
+        {
+            List<TcpConn> tcp; List<UdpEp> udp;
+            try { tcp = Net.Tcp(); } catch { tcp = new List<TcpConn>(); }
+            try { udp = Net.Udp(); } catch { udp = new List<UdpEp>(); }
+            var pids = new HashSet<int>(tcp.Select(c => c.Pid).Concat(udp.Select(u => u.Pid)));
+            lock (names) foreach (var gone in names.Keys.Where(k => !pids.Contains(k)).ToList()) if (names.Count > 400) names.Remove(gone);
+            var frame = Helper.Fresh ? Helper.Last : null;
+            Dictionary<int, long[]> totals = null;
+            if (Helper.State == HelperStates.On) lock (Helper.Totals) totals = Helper.Totals.ToDictionary(k => k.Key, v => (long[])v.Value.Clone());
+            else totals = EStatsTotals(tcp);
+            var key = GameKey;
+            var rows = AppBook.Build(tcp, udp, NameOf, frame, totals, k => key != null && k == key);
+            AppsNow = rows; AppsAt = Now();
+            // the game's server
+            if (key != null)
+            {
+                var gp = new HashSet<int>(rows.Where(r => r.IsGame).SelectMany(r => r.Pids)); if (Games.CurrentPid > 0) gp.Add(Games.CurrentPid);
+                List<FlowBytes> flows = null;
+                if (Helper.State == HelperStates.On) lock (recentFlows) flows = recentFlows.SelectMany(x => x.Item2).ToList();
+                var list = AppBook.GameTargets(gp, tcp, flows);
+                GameTargets = list;
+                var cur = GameTarget;
+                // keep the current target while it's still among the candidates and no better kind (UDP over TCP over web) turned up
+                var best = list.FirstOrDefault();
+                if (best == null) GameTarget = null;
+                else if (cur == null || !list.Any(x => x.Ip.Equals(cur.Ip)) || Rank(best.How) > Rank(cur.How)) GameTarget = best;
+            }
+        }
+        static int Rank(string how) { return how == "udp" ? 3 : how == "tcp" ? 2 : how == "web" ? 1 : 0; }
+        // without the helper: TCP bytes per process from extended statistics - only when collection is already on (checked every 5 min)
+        Dictionary<int, long[]> EStatsTotals(List<TcpConn> tcp)
+        {
+            if (!EStatsOn && (Now() - estatsChecked).TotalMinutes < 5) return null;
+            estatsChecked = Now();
+            var r = new Dictionary<int, long[]>(); bool any = false; int tried = 0;
+            foreach (var c in tcp.Where(x => x.Established && x.Local != null && x.Local.AddressFamily == AddressFamily.InterNetwork))
+            {
+                if (!EStatsOn && tried++ >= 20) break;
+                ulong i, o;
+                if (!Net.TcpBytes(c, out i, out o)) continue;
+                any = true; long[] t; if (!r.TryGetValue(c.Pid, out t)) { t = new long[2]; r[c.Pid] = t; } t[0] += (long)i; t[1] += (long)o;
+            }
+            EStatsOn = any;
+            return any ? r : null;
+        }
+
+        // ================================================================ alerts
+        void CheckAlerts(DateTime now)
+        {
+            var main = Main; bool gaming = Gaming;
+            if (main != null)
+            {
+                var at = main.LastSpikeAt;
+                if (at.HasValue && at != lastSpikeSeen)
+                {
+                    lastSpikeSeen = at;
+                    if ((now - lastSpikeEvent).TotalSeconds >= 10)
+                    {
+                        lastSpikeEvent = now;
+                        var text = double.IsNaN(main.LastSpikeMs) ? "3 pings in a row lost to " + Lower(main.Label) + "."
+                            : "Ping spike: " + Classifier.Ms(main.LastSpikeMs) + " to " + Lower(main.Label) + " (usually " + Classifier.Ms(main.LastSpikeUsual) + ").";
+                        Alerts.Raise(EventKinds.Spike, text, gaming, gaming);   // a toast only as part of the after-game summary
+                    }
+                }
+                var st = main.Stats(30, now);
+                if (!inLoss && st.Sent >= 20 && st.LossPct >= 5 && !main.NoReply)
+                {
+                    inLoss = true;
+                    Alerts.Raise(EventKinds.Loss, "Losing " + Classifier.Pct(st.LossPct) + " of pings to " + Lower(main.Label) + ".", true, gaming);
+                }
+                else if (inLoss && st.Sent >= 20 && st.LossPct < 2) inLoss = false;
+            }
+            // something started a big download while you're gaming
+            if (gaming)
+            {
+                double lim = S.BigDownloadKBps;
+                var f = Helper.Fresh ? Helper.Last : null;
+                if (f != null)
+                {
+                    var byApp = new Dictionary<string, double>();
+                    foreach (var p in f.Procs) { var n = NameOf(p.Pid); var k = n == null || n.Item1 == null ? "pid " + p.Pid : n.Item1; double v; byApp.TryGetValue(k, out v); byApp[k] = v + p.In / f.Seconds / 1024; }
+                    foreach (var kv in byApp)
+                    {
+                        if (GameKey != null && kv.Key.ToLowerInvariant() == GameKey) continue;
+                        int run; appBigRun.TryGetValue(kv.Key, out run); run = kv.Value >= lim ? run + 1 : 0; appBigRun[kv.Key] = run;
+                        if (run == 5 && bigRaised.Add(kv.Key))
+                        {
+                            var n = AppNames.Pretty(kv.Key, NameOfKey(kv.Key));
+                            Alerts.Raise(EventKinds.Download, n + " started a big download (" + Speed(kv.Value) + ") while you're gaming.", true, true);
+                        }
+                    }
+                }
+                else
+                {
+                    var d = Rates.ActiveDownKBps;
+                    bigRun = d >= lim ? bigRun + 1 : 0;
+                    if (bigRun == 5 && (now - lastAdapterBig).TotalMinutes >= 2)
+                    {
+                        lastAdapterBig = now;
+                        Alerts.Raise(EventKinds.Download, "Download traffic jumped to " + Speed(d) + " while you're gaming (switch on per-app bandwidth in Settings to see which app).", true, true);
+                    }
+                }
+            }
+            else { bigRun = 0; appBigRun.Clear(); }
+        }
+        string NameOfKey(string name) { lock (names) { var t = names.Values.FirstOrDefault(x => x.Item1 == name); return t == null ? null : t.Item2; } }
+        static string Lower(string label) { if (string.IsNullOrEmpty(label)) return "the target"; return label.StartsWith("Your") ? "y" + label.Substring(1) : label.StartsWith("The ") ? "t" + label.Substring(1) : label.StartsWith("Public target") ? "the p" + label.Substring(1) : label; }
+        public static string Speed(double kbps)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            if (double.IsNaN(kbps)) return "-";
+            if (kbps >= 1024) return (kbps / 1024).ToString(kbps >= 10240 ? "0" : "0.0", inv) + " MB/s";
+            return Math.Round(kbps).ToString(inv) + " KB/s";
+        }
+        public static string Bytes(double b)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            if (b >= 1024.0 * 1024 * 1024) return (b / (1024.0 * 1024 * 1024)).ToString("0.0", inv) + " GB";
+            if (b >= 1024.0 * 1024) return (b / (1024.0 * 1024)).ToString(b >= 100.0 * 1024 * 1024 ? "0" : "0.0", inv) + " MB";
+            if (b >= 1024) return Math.Round(b / 1024).ToString(inv) + " KB";
+            return Math.Round(b).ToString(inv) + " B";
+        }
+
+        // ================================================================ diagnosis
+        public bool StartDiagnosis(bool sync = false)
+        {
+            if (Diagnosing) return false;
+            var vpn = Vpn.Connected || (Active != null && Active.Kind == Kinds.Vpn);
+            var ph = Physical;
+            var d = new DiagnosisRun
+            {
+                Pinger = Pinger, Now = () => Now(), Gateway = RouterIp, PublicTarget = PublicIp, GameTarget = GameIp, WiFi = ph != null && ph.Kind == Kinds.WiFi,
+                VpnOn = vpn, OutsideSource = vpn && ph != null && ph.Kind != Kinds.Vpn ? ph.Address4 : null, PublicLabel = PublicIp == null ? "public target" : PublicIp.ToString(), GameName = GameName
+            };
+            Diag = d;
+            Action run = () =>
+            {
+                try { d.Run(); } catch { d.Result = new Verdict { Kind = VerdictKinds.Unknown, Title = "The check stopped", Text = "Something went wrong during the check. Try again." }; d.Progress = 100; }
+                LastVerdict = d.Result;
+                Alerts.Raise(EventKinds.Diag, "Check: " + d.Result.Title + ".", false, Gaming);
+            };
+            if (sync) run(); else new Thread(() => run()) { IsBackground = true, Name = "diagnose" }.Start();
+            return true;
+        }
+
+        // ================================================================ status (numbers only - never an address, Wi-Fi name or app name)
+        public Dictionary<string, object> StatusNumbers()
+        {
+            var m = Main; var st = m == null ? new PingStats() : m.Stats(60, Now());
+            var today = Now().Date;
+            return new Dictionary<string, object> {
+                { "pingMs", R(st.P50) }, { "pingP95Ms", R(st.P95) }, { "jitterMs", R(st.Jitter) }, { "lossPct", R(st.LossPct) },
+                { "downKBps", Math.Round(Rates.ActiveDownKBps, 1) }, { "upKBps", Math.Round(Rates.ActiveUpKBps, 1) },
+                { "pingTarget", m == null ? null : m.Key }, { "gameTarget", Pings.Get(TargetKeys.Game) != null }, { "gaming", Gaming },
+                { "helper", Helper.State == HelperStates.On }, { "helperState", Helper.State }, { "adapter", Active == null ? "none" : Active.Kind },
+                { "wifiSignalPct", Wifi != null && Wifi.Connected && Wifi.Hidden == null ? (object)Wifi.SignalPct : null },
+                { "vpn", Vpn.Connected }, { "diagnosing", Diagnosing }, { "verdict", LastVerdict == null ? null : LastVerdict.Kind },
+                { "alertsToday", Alerts.List().Count(e => e.T.Date == today && (e.Kind == EventKinds.Spike || e.Kind == EventKinds.Loss || e.Kind == EventKinds.Download)) },
+            };
+        }
+        static object R(double v) { return double.IsNaN(v) ? null : (object)Math.Round(v, 1); }
+
+        public void Dispose() { Pings.Dispose(); Helper.Dispose(); }
+    }
+
+    public static class AppNames
+    {
+        public static string Pretty(string name, string path) { return GameWatcher.Friendly(path, name); }
+    }
+}

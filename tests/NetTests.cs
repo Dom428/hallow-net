@@ -1,0 +1,620 @@
+// Hallow Net unit tests. Strict rules: HALLOW_NET_TESTDIR = test mode (data and history in a temp folder, its own pipe, no tray, no
+// toasts, no update check, the helper never elevates), a fake network layer everywhere, and the only real packets are ICMP echoes to
+// 127.0.0.1 and ::1. The helper is exercised in-process with made-up events over a real pipe; ETW is never started. Every file a test
+// makes is deleted again by name - never a recursive delete.
+//   tests\NetTests.exe
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Net;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows;
+
+namespace HallowNet.Tests
+{
+    public static class Run
+    {
+        static int pass, fail;
+        static void Ok(bool c, string name) { if (c) { pass++; Console.WriteLine("ok   " + name); } else { fail++; Console.WriteLine("FAIL " + name); } }
+        static bool Near(double a, double b, double tol) { return Math.Abs(a - b) <= tol; }
+        static string Dir;
+        static readonly List<string> madeFiles = new List<string>(), madeDirs = new List<string>();
+        static IPAddress A(string s) { return IPAddress.Parse(s); }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            Dir = Path.Combine(Path.GetTempPath(), "HallowNetTest" + Process.GetCurrentProcess().Id);
+            Environment.SetEnvironmentVariable("HALLOW_NET_TESTDIR", Dir);
+            Environment.SetEnvironmentVariable("HALLOW_SYSTEM_LIGHT", "0");
+            Directory.CreateDirectory(Dir); madeDirs.Add(Dir);
+            try
+            {
+                Ok(Paths.TestMode && Paths.Dir == Dir && Paths.LocalDir == Dir && Paths.HistoryFile.StartsWith(Dir), "test mode is on (data and history in the temp folder)");
+                RateMath();
+                PingMath();
+                RealPingLoopback();
+                Classifier_();
+                DiagnosisRuns();
+                GamePicking();
+                TablesAndWifi();
+                HelperParsing();
+                HelperPipe();
+                AlertQueue();
+                HistoryRollup();
+                SiblingsRead();
+                EngineRun();
+                PipeAndStatus();
+                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; Program.LoadTheme(app);
+                Pages();
+            }
+            catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
+            Cleanup();
+            Console.WriteLine(pass + " passed, " + fail + " failed");
+            return fail == 0 ? 0 : 1;
+        }
+
+        // ---------------- counters -> rates
+        static void RateMath()
+        {
+            bool ok, wr;
+            Ok(RateMeter.Delta(1000, 5000, 1, false, RateMeter.MaxBytesPerSecond, out ok, out wr) == 4000 && ok && !wr, "rates: a normal step");
+            Ok(RateMeter.Delta(uint.MaxValue - 99, 400, 1, true, 1e9, out ok, out wr) == 500 && ok && wr, "rates: a 32-bit counter wraps (counted, not lost)");
+            Ok(RateMeter.Delta(ulong.MaxValue - 9, 20, 1, false, 1e9, out ok, out wr) == 30 && ok && wr, "rates: a 64-bit counter wraps");
+            RateMeter.Delta(5000000000, 1000, 1, false, 1e9, out ok, out wr); Ok(!ok, "rates: a 64-bit counter going back to small = a reset (no reading)");
+            RateMeter.Delta(3000000000, 1000, 1, false, 1e9, out ok, out wr); Ok(!ok, "rates: a 64-bit counter under 4 GB going back is a reset, not a 32-bit wrap");
+            RateMeter.Delta(3000000000, 1000, 1, true, 125e6, out ok, out wr); Ok(!ok, "rates: a 32-bit 'wrap' faster than the link allows = a reset");
+            RateMeter.Delta(0, (ulong)(RateMeter.MaxBytesPerSecond * 3), 1, false, 1e9, out ok, out wr); Ok(!ok, "rates: an impossible jump forward = no reading");
+            var m = new RateMeter(); var t0 = new DateTime(2026, 11, 28, 12, 0, 0);
+            Ok(!m.Update(t0, 1000, 100), "rates: the first sample only sets the baseline");
+            Ok(m.Update(t0.AddSeconds(2), 1000 + 2048 * 2, 100 + 1024 * 2) && Near(m.DownBps, 2048, 0.01) && Near(m.UpBps, 1024, 0.01), "rates: bytes / seconds between samples");
+            Ok(!m.Update(t0.AddSeconds(2.01), 99999, 99999), "rates: a second sample too soon is ignored");
+            Ok(!m.Update(t0.AddSeconds(3), 10, 10) && m.Resets == 1, "rates: reset -> no reading, counted");
+            Ok(m.Update(t0.AddSeconds(4), 10 + 512, 10) && Near(m.DownBps, 512, 0.01), "rates: carries on from the new baseline after a reset");
+
+            var book = new RateBook(); var net = FakeNet.Sample(); net.Auto = false;
+            var wifi = net.List[0]; var eth = net.List[1]; wifi.DownKBps = 100; wifi.UpKBps = 10;
+            var t = t0;
+            for (int i = 0; i < 3; i++) { net.Advance(1); t = t.AddSeconds(1); book.Update(t, net.Adapters(), wifi.Info.Id); }
+            Ok(Near(book.ActiveDownKBps, 100, 0.5) && Near(book.ActiveUpKBps, 10, 0.5), "rate book: the active adapter's KB/s");
+            Ok(Near(book.Get(wifi.Info.Id).TotalDownBytes, 2 * 100 * 1024, 2), "rate book: session totals (first sample is the baseline)");
+            // switch to Ethernet
+            eth.Info.Up = true; eth.DownKBps = 900; net.PublicId = eth.Info.Id;
+            net.Advance(1); t = t.AddSeconds(1); book.Update(t, net.Adapters(), eth.Info.Id);
+            Ok(book.Events.Contains("switched to Ethernet"), "rate book: switching adapters is noted");
+            Ok(double.IsNaN(book.ActiveDown.Last) || book.ActiveDown.Last >= 0, "rate book: no fake spike on the switch");
+            net.Advance(1); t = t.AddSeconds(1); book.Update(t, net.Adapters(), eth.Info.Id);
+            Ok(Near(book.ActiveDownKBps, 900, 1), "rate book: the new active adapter's speed");
+            // the Wi-Fi adapter disappears (USB pulled)
+            net.List.Remove(wifi); net.Advance(1); t = t.AddSeconds(1); book.Update(t, net.Adapters(), eth.Info.Id);
+            Ok(book.Get(wifi.Info.Id) == null && book.List().Count == 1, "rate book: a vanished adapter is dropped");
+            net.List.Add(wifi); wifi.In = 50; net.Advance(1); t = t.AddSeconds(1); book.Update(t, net.Adapters(), eth.Info.Id);
+            Ok(book.Get(wifi.Info.Id) != null && !book.Get(wifi.Info.Id).Meter.Valid, "rate book: a returning adapter starts from a fresh baseline");
+            var r = new Ring(3); r.Add(1); r.Add(2); r.Add(3); r.Add(4);
+            Ok(r.ToArray().SequenceEqual(new double[] { 2, 3, 4 }) && r.Last == 4, "ring: keeps the newest");
+        }
+
+        // ---------------- ping statistics
+        static void PingMath()
+        {
+            var ms = new List<double> { 10, 12, double.NaN, 11, 30, 10, double.NaN, 13, 12, 11 };
+            var s = PingStats.Compute(ms);
+            Ok(s.Sent == 10 && s.Lost == 2 && Near(s.LossPct, 20, 1e-9), "ping stats: loss %");
+            Ok(s.P50 == 11 && s.P95 == 30, "ping stats: p50 / p95 by nearest rank (8 replies: 4th and 8th)");
+            // jitter over consecutive replies: |12-10| + |11-12| + |30-11| + |10-30| + |13-10| + |12-13| + |11-12| = 2+1+19+20+3+1+1 = 47 over 7
+            Ok(Near(s.Jitter, 47.0 / 7, 1e-9), "ping stats: jitter = mean absolute difference of consecutive replies");
+            var all = Enumerable.Range(1, 100).Select(x => (double)x).ToList();
+            var s2 = PingStats.Compute(all);
+            Ok(s2.P50 == 50 && s2.P95 == 95 && s2.Min == 1 && s2.Max == 100, "ping stats: 1..100 -> p50 50, p95 95");
+            var none = PingStats.Compute(new List<double> { double.NaN, double.NaN });
+            Ok(!none.Replied && double.IsNaN(none.P50) && none.LossPct == 100, "ping stats: all lost");
+            Ok(PingStats.Compute(new List<double>()).Sent == 0 && double.IsNaN(PingStats.Compute(new List<double>()).LossPct), "ping stats: nothing sent");
+
+            var t = new DateTime(2026, 11, 28, 20, 0, 0);
+            var ser = new PingSeries("game", "x", A("203.0.113.50")) { SpikeMs = 80 };
+            for (int i = 0; i < 10; i++) ser.Add(t.AddSeconds(i), 30 + i % 3);
+            var sp = ser.Add(t.AddSeconds(10), 200);
+            Ok(sp.Spike && ser.LastSpikeMs == 200 && Near(ser.LastSpikeUsual, 31, 1), "spike: 200 ms against a usual 31 ms");
+            var notSp = ser.Add(t.AddSeconds(11), 90);
+            Ok(!notSp.Spike, "spike: 90 ms isn't (under usual + 80)");
+            var ser2 = new PingSeries("public", "x", A("1.1.1.1")) { SpikeMs = 80 };
+            for (int i = 0; i < 10; i++) ser2.Add(t.AddSeconds(i), 150);
+            Ok(!ser2.Add(t.AddSeconds(10), 240).Spike, "spike: must also be double the usual (240 vs 150 isn't)");
+            ser.Add(t.AddSeconds(12), double.NaN); ser.Add(t.AddSeconds(13), double.NaN); var third = ser.Add(t.AddSeconds(14), double.NaN);
+            Ok(third.Spike && double.IsNaN(ser.LastSpikeMs), "spike: 3 lost in a row is marked");
+            var st = ser.Stats(60, t.AddSeconds(15));
+            Ok(st.Spikes == 2 && st.Lost == 3, "series stats: spikes and losses in the window");
+            var dead = new PingSeries("game", "x", A("203.0.113.9"));
+            for (int i = 0; i < 12; i++) dead.Add(t.AddSeconds(i), double.NaN);
+            Ok(dead.NoReply, "a target that never answered = 'doesn't answer ping' (not loss)");
+            var book = new PingBook(FakePinger.Scenario("good")) { Now = () => t };
+            book.Set("router", "Your router", A("192.168.1.1"), null); book.Set("public", "P", A("1.1.1.1"), null);
+            for (int i = 0; i < 5; i++) book.ProbeAll();
+            Ok(book.Get("router").Count == 5 && book.Get("public").Count == 5, "ping book: probes every target");
+            book.Set("public", "P", A("1.0.0.1"), null);
+            Ok(book.Get("public").Count == 0, "ping book: a new address starts a new series");
+            book.Set("public", null, null, null);
+            Ok(book.Get("public") == null, "ping book: null stops a target");
+        }
+
+        // ---------------- the only real packets: loopback
+        static void RealPingLoopback()
+        {
+            var p = new RealPinger();
+            var r4 = p.Send(A("127.0.0.1"), 64, 1000, null);
+            Ok(r4.Status == PingStatus.Ok && r4.Ms >= 0 && r4.Ms < 50, "real ICMP (IcmpSendEcho2Ex): 127.0.0.1 answers (" + r4.Status + ", " + Math.Round(r4.Ms, 2) + " ms)");
+            var t1 = p.Send(A("127.0.0.1"), 1, 1000, null);
+            Ok(t1.Status == PingStatus.Ok, "real ICMP: TTL 1 to 127.0.0.1 still answers (no hop in between)");
+            var src = p.Send(A("127.0.0.1"), 64, 1000, A("127.0.0.1"));
+            Ok(src.Status == PingStatus.Ok, "real ICMP: with a source address (the outside-the-VPN probe)");
+            var r6 = p.Send(A("::1"), 64, 1000, null);
+            Ok(r6.Status == PingStatus.Ok, "real ICMP: ::1 answers (" + r6.Status + ")");
+            Ok(RealPinger.StatusOf(11013) == PingStatus.TtlExpired && RealPinger.StatusOf(11010) == PingStatus.Timeout && RealPinger.StatusOf(11003) == PingStatus.Unreachable, "ICMP status codes");
+        }
+
+        // ---------------- the diagnosis classifier on made-up hop data
+        static HopStats H(string label, params double[] ms) { return HopStats.Of(label, label, A("192.0.2.1"), ms.ToList()); }
+        static double[] Steady(double b, double w, int n) { return Enumerable.Range(0, n).Select(i => b + w * ((i * 7) % 5) / 5.0).ToArray(); }
+        static double[] With(double[] v, int every, double val) { var r = v.ToArray(); for (int i = every - 1; i < r.Length; i += every) r[i] = val; return r; }
+        static void Classifier_()
+        {
+            Func<DiagInput> good = () => new DiagInput { WiFi = true, Gateway = H("gw", Steady(3, 2, 40)), IspHop = H("isp", Steady(10, 3, 40)), Public = H("1.1.1.1", Steady(15, 3, 40)), Game = H("game", Steady(35, 4, 40)) };
+            var v = Classifier.Classify(good());
+            Ok(v.Kind == VerdictKinds.Good && v.Lines.Count == 4, "classifier: all steady -> good (4 lines)");
+            var d = good(); d.Gateway = H("gw", With(With(Steady(6, 8, 40), 6, 95), 12, double.NaN)); d.IspHop = H("isp", With(Steady(14, 8, 40), 12, double.NaN)); d.Public = H("p", With(Steady(20, 8, 40), 12, double.NaN));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.WiFi && v.Text.Contains("Wi-Fi") || v.Text.Contains("router"), "classifier: router lossy / slow on Wi-Fi -> Wi-Fi");
+            Ok(v.Kind == VerdictKinds.WiFi, "classifier: verdict kind wifi");
+            d.WiFi = false; v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Home, "classifier: same on a cable -> between PC and router");
+            d = good(); d.IspHop = H("isp", With(With(Steady(12, 6, 40), 5, 160), 9, double.NaN)); d.Public = H("p", With(With(Steady(18, 6, 40), 5, 170), 9, double.NaN)); d.Game = H("g", With(With(Steady(38, 6, 40), 5, 190), 9, double.NaN));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Isp, "classifier: loss / spikes from the ISP hop onwards -> ISP");
+            d = good(); d.IspHop = H("isp", With(Steady(12, 6, 40), 4, 220));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Good, "classifier: a slow ISP hop that the public target doesn't share is ignored (ICMP deprioritised)");
+            d = good(); d.IspHop = H("isp", With(Steady(12, 3, 40), 5, double.NaN));
+            Ok(Classifier.Classify(d).Kind == VerdictKinds.Good, "classifier: loss only at the ISP hop (not carried on) is ignored");
+            d = good(); d.Public = H("p", With(With(Steady(18, 5, 40), 4, 220), 8, double.NaN));
+            Ok(Classifier.Classify(d).Kind == VerdictKinds.Internet, "classifier: only the public target is bad -> past your ISP");
+            d = good(); d.Game = H("g", With(With(Steady(34, 4, 40), 5, 180), 10, double.NaN));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Game, "classifier: only the game server is bad -> the game");
+            d = good(); d.Game = H("g", Steady(120, 3, 40));
+            Ok(Classifier.Classify(d).Kind == VerdictKinds.Good, "classifier: a far but steady game server isn't a fault");
+            d = good(); d.Game = H("g", Enumerable.Repeat(double.NaN, 40).ToArray());
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Good && v.Text.Contains("doesn't answer ping") && v.Lines.Any(l => l.Contains("doesn't answer ping")), "classifier: a game server that ignores ping is never '100% loss'");
+            d = good(); d.VpnOn = true; d.Public = H("p", Steady(58, 3, 40)); d.PublicOutsideVpn = H("po", Steady(15, 3, 40)); d.VpnFirstHop = H("vpn", Steady(22, 3, 40));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Vpn && Near(v.VpnAddsMs, 43, 2) && v.VpnNote.Contains("without it"), "classifier: VPN adds ~43 ms -> VPN verdict with the difference");
+            d.PublicOutsideVpn = H("po", Enumerable.Repeat(double.NaN, 40).ToArray());
+            v = Classifier.Classify(d);
+            Ok(double.IsNaN(v.VpnAddsMs) && v.VpnNote.Contains("kill switch") && v.Kind == VerdictKinds.Good, "classifier: can't ping outside the tunnel -> says so (kill switch), no made-up number");
+            d = good(); d.VpnOn = true; d.Public = H("p", Steady(18, 3, 40)); d.PublicOutsideVpn = H("po", Steady(15, 3, 40));
+            v = Classifier.Classify(d);
+            Ok(v.Kind == VerdictKinds.Good && v.VpnAddsMs < 25 && v.VpnNote != null, "classifier: a VPN that adds little -> good, with the note");
+            var off = new DiagInput { Gateway = H("gw", double.NaN, double.NaN), Public = H("p", double.NaN) };
+            Ok(Classifier.Classify(off).Kind == VerdictKinds.Offline, "classifier: nothing answers -> offline");
+        }
+
+        static void DiagnosisRuns()
+        {
+            Func<string, DiagnosisRun> run = k => Snaps.Verdict(k);
+            foreach (var k in new[] { "good", "wifi", "isp", "internet", "game", "vpn" })
+            {
+                var d = run(k);
+                Ok(d.Result != null && d.Result.Kind == k && d.Progress == 100, "20-second check on the '" + k + "' script -> " + (d.Result == null ? "null" : d.Result.Kind));
+            }
+            var g = run("good");
+            Ok(g.IspHopIp != null && g.IspHopIp.ToString() == "100.64.12.1" && g.Hops.Count == 2, "tiny traceroute: skips your router, the CGNAT hop is your ISP's first router");
+            var p = FakePinger.Scenario("good"); p.Path.Insert(1, A("192.168.0.1")); p.Script["192.168.0.1"] = x => 1;
+            var d2 = new DiagnosisRun { Pinger = p, Fast = true, Seconds = 2, Gateway = A("192.168.1.1"), PublicTarget = A("1.1.1.1") }; d2.Run();
+            Ok(d2.IspHopIp.ToString() == "100.64.12.1", "tiny traceroute: a second home router (double NAT) is skipped too");
+            var v = run("vpn");
+            Ok(v.VpnHopIp != null && v.VpnHopIp.ToString() == "10.5.0.1" && v.IspHopIp.ToString() == "198.51.100.200", "tiny traceroute with the VPN: hop 1 is the VPN server");
+            Ok(p.Log.All(l => !l.Contains(" from ")), "no source-bound probes without a VPN");
+            var pv = FakePinger.Scenario("vpn"); var dv = new DiagnosisRun { Pinger = pv, Fast = true, Seconds = 2, Gateway = A("192.168.1.1"), PublicTarget = A("1.1.1.1"), VpnOn = true, OutsideSource = A("192.168.1.42") }; dv.Run();
+            Ok(pv.Log.Any(l => l.Contains("from 192.168.1.42")), "with the VPN: the public target is also pinged from the physical adapter's address");
+        }
+
+        // ---------------- the game's server from made-up tables
+        static void GamePicking()
+        {
+            var tcp = new List<TcpConn> {
+                new TcpConn { Pid = 10, State = 5, Remote = A("198.51.100.77"), RemotePort = 443, Local = A("192.168.1.42") },
+                new TcpConn { Pid = 10, State = 5, Remote = A("203.0.113.50"), RemotePort = 7081, Local = A("192.168.1.42") },
+                new TcpConn { Pid = 10, State = 5, Remote = A("192.168.1.20"), RemotePort = 9000, Local = A("192.168.1.42") },
+                new TcpConn { Pid = 10, State = 5, Remote = A("127.0.0.1"), RemotePort = 5000, Local = A("127.0.0.1") },
+                new TcpConn { Pid = 10, State = 2, Remote = A("0.0.0.0"), RemotePort = 0, Local = A("0.0.0.0") },
+                new TcpConn { Pid = 99, State = 5, Remote = A("192.0.2.80"), RemotePort = 7000, Local = A("192.168.1.42") } };
+            var l = AppBook.GameTargets(new[] { 10 }, tcp, null);
+            Ok(l.Count == 2 && l[0].Ip.ToString() == "203.0.113.50" && l[0].How == "tcp" && l[1].How == "web", "game target without the helper: a non-web TCP remote first, HTTPS last");
+            Ok(!l.Any(x => x.Ip.ToString().StartsWith("192.168.") || x.Ip.ToString() == "127.0.0.1" || x.Ip.ToString() == "192.0.2.80"), "game target: never LAN, loopback, listening or another app's remotes");
+            var web = AppBook.GameTargets(new[] { 10 }, tcp.Where(c => c.RemotePort == 443).ToList(), null);
+            Ok(web.Count == 1 && web[0].How == "web" && web[0].Describe().Contains("login"), "game target: only HTTPS -> marked as probably a login / store server");
+            var flows = new List<FlowBytes> {
+                new FlowBytes { Pid = 10, Udp = true, Remote = A("203.0.113.60"), Port = 7100, In = 50000, Out = 20000 },
+                new FlowBytes { Pid = 10, Udp = true, Remote = A("203.0.113.61"), Port = 7100, In = 500, Out = 200 },
+                new FlowBytes { Pid = 10, Udp = true, Remote = A("192.0.2.53"), Port = 53, In = 90000, Out = 90000 },
+                new FlowBytes { Pid = 10, Udp = true, Remote = A("10.0.0.5"), Port = 7100, In = 900000, Out = 900000 },
+                new FlowBytes { Pid = 99, Udp = true, Remote = A("203.0.113.99"), Port = 7100, In = 9000000, Out = 9000000 } };
+            l = AppBook.GameTargets(new[] { 10 }, tcp, flows);
+            Ok(l[0].Ip.ToString() == "203.0.113.60" && l[0].How == "udp" && l[1].Ip.ToString() == "203.0.113.61", "game target with the helper: the busiest UDP remote first");
+            Ok(!l.Any(x => x.Port == 53 || x.Ip.ToString() == "10.0.0.5" || x.Ip.ToString() == "203.0.113.99"), "game target with the helper: DNS, LAN and other apps left out");
+            Ok(AppBook.GameTargets(new int[0], tcp, flows).Count == 0, "game target: no game -> none");
+
+            // apps from the fake tables
+            var net = FakeNet.Sample();
+            var rows = AppBook.Build(net.Tcp(), net.Udp(), pid => { string p; var n = net.ProcessName(pid, out p); return Tuple.Create(n, p); }, null, null, k => k == "valorant-win64-shipping");
+            var ff = rows.First(r => r.Key == "firefox");
+            Ok(ff.Pids.Count == 2 && ff.Tcp == 6 && ff.RemoteHosts.Count == 6, "apps: firefox's two processes are one row");
+            Ok(rows.First(r => r.Key == "svchost").Tcp == 1, "apps: listening sockets aren't counted as connections");
+            Ok(rows.First(r => r.IsGame).Name == "VALORANT", "apps: the game is marked and named nicely");
+            Ok(AppBook.Sort(rows, AppSorts.Connections)[0].IsGame, "apps: the game sorts first by connections");
+            Ok(AppBook.Sort(rows, AppSorts.Name).Select(r => r.Name).SequenceEqual(rows.Select(r => r.Name).OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase)), "apps: sort by name");
+            var frame = new HelperFrame { Seconds = 2, Procs = { new ProcBytes { Pid = 2200, In = 4096000, Out = 2048 }, new ProcBytes { Pid = 2400, In = 2048, Out = 0 }, new ProcBytes { Pid = 2401, In = 2048, Out = 0 } } };
+            var totals = new Dictionary<int, long[]> { { 2200, new long[] { 9000000, 5000 } }, { 2400, new long[] { 100, 1 } }, { 2401, new long[] { 50, 1 } } };
+            rows = AppBook.Build(net.Tcp(), net.Udp(), pid => { string p; var n = net.ProcessName(pid, out p); return Tuple.Create(n, p); }, frame, totals, null);
+            var steam = rows.First(r => r.Key == "steam");
+            Ok(Near(steam.DownBps, 2048000, 1) && steam.TotalDown == 9000000 && AppBook.Sort(rows, AppSorts.Down)[0] == steam, "apps with the helper: per-app speed (bytes / frame seconds) and totals, sort by download");
+            Ok(rows.First(r => r.Key == "firefox").TotalDown == 150 && Near(rows.First(r => r.Key == "firefox").DownBps, 2048, 1), "apps with the helper: an app's processes add up");
+        }
+
+        // ---------------- table and Wi-Fi layouts on hand-made bytes
+        static void TablesAndWifi()
+        {
+            var b = new List<byte>(); b.AddRange(BitConverter.GetBytes(1));
+            b.AddRange(BitConverter.GetBytes(5)); b.AddRange(A("192.168.1.42").GetAddressBytes()); b.AddRange(BitConverter.GetBytes((uint)((0xC3 << 8) | 0x50) ));
+            b.AddRange(A("203.0.113.50").GetAddressBytes()); b.AddRange(BitConverter.GetBytes((uint)0xBB01)); b.AddRange(BitConverter.GetBytes(4242));   // 443 in network order
+            var t = RealNet.ParseTcp4(b.ToArray());
+            Ok(t.Count == 1 && t[0].Pid == 4242 && t[0].Remote.ToString() == "203.0.113.50" && t[0].RemotePort == 443 && t[0].LocalPort == 0x50C3 && t[0].Established, "TCP table row (owner PID, ports in network order)" + (t.Count == 1 ? " " + t[0].Pid + " " + t[0].Remote + ":" + t[0].RemotePort + " local " + t[0].LocalPort + " state " + t[0].State : " count " + t.Count));
+            var u = new List<byte>(); u.AddRange(BitConverter.GetBytes(1)); u.AddRange(A("0.0.0.0").GetAddressBytes()); u.AddRange(BitConverter.GetBytes((uint)((0x14 << 8) | 0xE9))); u.AddRange(BitConverter.GetBytes(77));
+            var ur = RealNet.ParseUdp4(u.ToArray());
+            Ok(ur.Count == 1 && ur[0].Pid == 77 && ur[0].LocalPort == 0xE914, "UDP table row (local port only - no remote)");
+            Ok(RealNet.ParseTcp4(BitConverter.GetBytes(5)).Count == 0, "a truncated table reads as empty, not garbage");
+            var w = new byte[600];
+            BitConverter.GetBytes(1).CopyTo(w, 0); BitConverter.GetBytes(9).CopyTo(w, 520); Encoding.UTF8.GetBytes("HomeNet-5").CopyTo(w, 524);
+            BitConverter.GetBytes(10).CopyTo(w, 568); BitConverter.GetBytes(81).CopyTo(w, 576); BitConverter.GetBytes(1201000).CopyTo(w, 580); BitConverter.GetBytes(960500).CopyTo(w, 584);
+            var wi = new WifiInfo(); RealNet.ParseConnection(w, wi, false);
+            Ok(wi.Connected && wi.SignalPct == 81 && Near(wi.RxMbps, 1201, 0.01) && wi.Phy.Contains("Wi-Fi 6") && wi.Ssid == null, "Wi-Fi: signal, PHY, rates - and no network name unless asked");
+            var wn = new WifiInfo(); RealNet.ParseConnection(w, wn, true);
+            Ok(wn.Ssid == "HomeNet-5", "Wi-Fi: the network name only with 'show network name'");
+            Ok(RealNet.Band(5220, 44, null) == "5 GHz" && RealNet.Band(2437, 6, null) == "2.4 GHz" && RealNet.Band(6115, 33, "Wi-Fi 6 (802.11ax)") == "6 GHz" && RealNet.Band(0, 11, null) == "2.4 GHz" && RealNet.Band(0, 149, null) == "5 GHz", "Wi-Fi band from frequency / channel");
+            Ok(RealNet.Band(2437, 44, null) == "5 GHz", "Wi-Fi band: a frequency that disagrees with the channel isn't trusted");
+            Ok(RealNet.KindOf(System.Net.NetworkInformation.NetworkInterfaceType.Ethernet, "HallowNordLynx", "WireGuard Tunnel") == Kinds.Vpn && RealNet.IsHallowVpn("Hallow VPN") && RealNet.KindOf(System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211, "Wi-Fi", "x") == Kinds.WiFi, "adapter kinds (Hallow VPN's adapter names)");
+            Ok(Addr.IsPublic(A("203.0.113.5")) && !Addr.IsPublic(A("10.1.2.3")) && !Addr.IsPublic(A("100.64.0.1")) && !Addr.IsPublic(A("224.0.0.251")) && !Addr.IsPublic(A("::1")) && !Addr.IsPublic(A("fe80::1")), "address classes");
+            var s = new NetSettings { PublicTarget = "not an ip", CustomTarget = "x", Alerts = "loud", Helper = "always", SpikeMs = 0 }; s.Fix();
+            Ok(s.PublicTarget == "1.1.1.1" && s.CustomTarget == null && s.Alerts == AlertModes.All && s.Helper == HelperModes.Off && s.SpikeMs == 80, "settings: bad values fall back (helper stays off)");
+        }
+
+        // ---------------- the helper: fake ETW events -> per-process totals; the protocol
+        static void HelperParsing()
+        {
+            var ev = KernelNet.Parse(11, KernelNet.Make(2100, 1400, A("203.0.113.50"), 7081, A("192.168.1.42"), 61234));
+            Ok(ev != null && ev.Pid == 2100 && ev.Bytes == 1400 && !ev.Send && !ev.Udp && ev.Remote.ToString() == "203.0.113.50" && ev.RemotePort == 7081, "kernel event 11 (TCPv4 received): pid, size, remote end");
+            var e6 = KernelNet.Parse(58, KernelNet.Make(7, 99, A("2001:db8::5"), 3074, A("2001:db8::1"), 50000));
+            Ok(e6 != null && e6.Udp && e6.Send && e6.Remote.ToString() == "2001:db8::5" && e6.RemotePort == 3074, "kernel event 58 (UDPv6 sent)");
+            Ok(KernelNet.Parse(42, KernelNet.Make(1, 1, A("192.0.2.1"), 1, A("192.0.2.2"), 2)).Udp && KernelNet.Parse(10, KernelNet.Make(1, 1, A("192.0.2.1"), 1, A("192.0.2.2"), 2)).Send, "kernel events 42 / 10");
+            Ok(KernelNet.Parse(12, KernelNet.Make(1, 1, A("192.0.2.1"), 1, A("192.0.2.2"), 2)) == null && KernelNet.Parse(10, new byte[10]) == null, "other events and short payloads are ignored");
+            var agg = new Aggregator();
+            foreach (var e in FakeNet.HelperEvents(new Random(1))) agg.Add(e);
+            agg.Add(KernelNet.Parse(10, KernelNet.Make(2100, 500, A("203.0.113.50"), 7081, A("192.168.1.42"), 61234)));
+            var t0 = DateTime.UtcNow; var f = agg.Take(t0.AddSeconds(1));
+            var steam = f.Procs.First(p => p.Pid == 2200);
+            Ok(steam.In == 40 * 64000 && steam.Out == 0, "aggregator: bytes per process (Steam received 2.56 MB)");
+            var game = f.Procs.First(p => p.Pid == 2100);
+            Ok(game.In + game.Out == FakeNet.HelperEvents(new Random(1)).Where(x => x.Pid == 2100).Sum(x => (long)x.Bytes) + 500, "aggregator: sends and receives both counted");
+            Ok(f.Flows.Any(x => x.Pid == 2100 && x.Udp && x.Remote.ToString() == "203.0.113.50"), "aggregator: the game's UDP remote end is kept");
+            Ok(agg.Take(t0.AddSeconds(2)).Procs.Count == 0, "aggregator: a frame empties it");
+            agg.FlowsPerProc = 2; for (int i = 0; i < 10; i++) agg.Add(new NetEvent { Pid = 5, Bytes = (uint)(i + 1), Udp = true, Remote = A("203.0.113." + i), RemotePort = 1 });
+            var f2 = agg.Take(t0.AddSeconds(3));
+            Ok(f2.Flows.Count == 2 && f2.Flows[0].Remote.ToString() == "203.0.113.9", "aggregator: only the busiest remote ends per process");
+            // protocol round trip
+            var lines = HelperProtocol.Lines(f).ToList();
+            var rd = new HelperProtocol.Reader(); HelperFrame back = null;
+            foreach (var l in new[] { HelperProtocol.Hello("abc") }.Concat(lines)) { var x = rd.Feed(l); if (x != null) back = x; }
+            Ok(rd.Hello == "1 abc" && back != null && back.Procs.Count == f.Procs.Count && back.Procs.Sum(p => p.In) == f.Procs.Sum(p => p.In) && back.Flows.Count == f.Flows.Count, "protocol: hello + a frame survive the trip");
+            var rd2 = new HelperProtocol.Reader(); HelperFrame junk = null;
+            foreach (var l in new[] { "f 1 0 0", "p notanumber 1 2", "p 5 -3 2", "r 5 x 1.2.3.4 1 1 1", "r 5 u not.an.ip 1 1 1", "r 5 u 203.0.113.1 99999 1 1", "rm -rf /", "p 6 10 20", "e" }) { var x = rd2.Feed(l); if (x != null) junk = x; }
+            Ok(junk != null && junk.Procs.Count == 1 && junk.Procs[0].Pid == 6 && junk.Flows.Count == 0, "protocol: malformed lines are dropped, never trusted");
+            Ok(rd2.Feed("err Windows refused") == null && rd2.Error == "Windows refused", "protocol: the helper's error words");
+            Ok(HelperProtocol.ValidPipe("HallowNet.Helper.abcdef0123456789abcdef01") && !HelperProtocol.ValidPipe("HallowFamily.Net.x") && !HelperProtocol.ValidPipe("HallowNet.Helper.a b") && HelperProtocol.ValidToken(HelperProtocol.NewToken()) && !HelperProtocol.ValidToken("ABC"), "helper arguments are checked strictly");
+            Ok(HelperMain.Run(new[] { "--helper", "bad name", "x", "1" }) == 2 && HelperMain.Run(new[] { "--helper" }) == 2, "the helper refuses bad arguments (and starts nothing)");
+            // ETW layouts the helper relies on (checked against Windows' headers, and with --etl-check on real .etl files)
+            Ok(EtwSession.PropsSize == 120 && EtwSession.LogfileSize == 448 && EtwSession.CallbackAt == 424 && EtwSession.RecDataAt == 96 && IntPtr.Size == 8, "ETW struct offsets (x64)");
+            var props = EtwSession.MakeProps("HallowNet-PerApp");
+            try
+            {
+                Ok(System.Runtime.InteropServices.Marshal.ReadInt32(props, 0) == EtwSession.PropsTotal && System.Runtime.InteropServices.Marshal.ReadInt32(props, 64) == 0x100 && System.Runtime.InteropServices.Marshal.ReadInt32(props, 116) == 120 &&
+                    System.Runtime.InteropServices.Marshal.PtrToStringUni(props + 120) == "HallowNet-PerApp", "ETW session properties: size, real-time mode, name offset (built, never started here)");
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(props); }
+        }
+
+        static void HelperPipe()
+        {
+            // the pipe's security: exactly this user (allow) and the network (deny), nothing inherited
+            var sec = HelperHost.Security();
+            var rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<PipeAccessRule>().ToList();
+            var me = WindowsIdentity.GetCurrent().User;
+            Ok(rules.Count == 2 && rules.Any(r => r.AccessControlType == AccessControlType.Allow && r.IdentityReference.Equals(me) && r.PipeAccessRights.HasFlag(PipeAccessRights.FullControl))
+                && rules.Any(r => r.AccessControlType == AccessControlType.Deny && r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.NetworkSid, null))), "helper pipe ACL: only the current user, network denied");
+            Ok(sec.AreAccessRulesProtected && !rules.Any(r => r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.WorldSid, null)) || r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null))), "helper pipe ACL: no Everyone / Users, no inherited entries");
+
+            // end to end: Hallow Net's side + the helper's loop in-process, made-up events over a real pipe (nothing elevates)
+            var host = new HelperHost { TestMode = true };
+            var src = new FakeEventSource { EverySecond = () => FakeNet.HelperEvents(new Random(2)) };
+            Thread helper = null; string seenArgs = null;
+            host.Launch = (exe, a) =>
+            {
+                seenArgs = a; var p = a.Split(' ');
+                helper = new Thread(() => HelperMain.Serve(p[1], p[2], src, () => true, DateTime.UtcNow.AddMinutes(1))) { IsBackground = true }; helper.Start();
+                return null;
+            };
+            Ok(host.Start("HallowNet.exe") == null, "helper: starts (test mode, in-process)");
+            Ok(seenArgs.Contains("--fake-etw") && seenArgs.StartsWith("--helper HallowNet.Helper.") && seenArgs.Contains(" " + Process.GetCurrentProcess().Id), "helper: test mode passes --fake-etw (never runas)");
+            var until = DateTime.UtcNow.AddSeconds(8);
+            while (DateTime.UtcNow < until && host.Frames < 2) Thread.Sleep(100);
+            Ok(host.State == HelperStates.On && host.Frames >= 2, "helper: frames arrive over the pipe (" + host.Frames + ")");
+            long[] st; lock (host.Totals) host.Totals.TryGetValue(2200, out st);
+            Ok(st != null && st[0] >= 64000 * 40, "helper: per-process session totals add up (Steam " + (st == null ? 0 : st[0]) + " bytes)");
+            host.Stop();
+            Ok(helper.Join(4000), "helper: 'stop' ends the helper's loop");
+            Ok(host.State == HelperStates.Off, "helper: off after stop");
+            // something else answering with the wrong token is refused
+            var h2 = new HelperHost { TestMode = true }; Thread fake = null;
+            h2.Launch = (exe, a) => { var p = a.Split(' '); fake = new Thread(() => HelperMain.Serve(p[1], "0000000000000000000000000000000f", src, () => true, DateTime.UtcNow.AddSeconds(5))) { IsBackground = true }; fake.Start(); return null; };
+            h2.Start("x"); until = DateTime.UtcNow.AddSeconds(6);
+            while (DateTime.UtcNow < until && h2.State != HelperStates.Failed) Thread.Sleep(100);
+            Ok(h2.State == HelperStates.Failed && h2.Problem.Contains("Something else"), "helper: a wrong token is refused");
+            if (fake != null) fake.Join(3000);
+            // the helper stops when Hallow Net is gone
+            var h3 = new HelperHost { TestMode = true }; Thread t3 = null; bool alive = true;
+            h3.Launch = (exe, a) => { var p = a.Split(' '); t3 = new Thread(() => HelperMain.Serve(p[1], p[2], new FakeEventSource(), () => alive, DateTime.UtcNow.AddMinutes(1))) { IsBackground = true }; t3.Start(); return null; };
+            h3.Start("x"); until = DateTime.UtcNow.AddSeconds(5); while (DateTime.UtcNow < until && h3.State != HelperStates.On) Thread.Sleep(50);
+            alive = false;
+            Ok(t3.Join(4000), "helper: exits when Hallow Net's process is gone");
+            h3.Stop();
+            // a "no" at the UAC prompt
+            var h4 = new HelperHost { Launch = (e, a) => "declined" };
+            h4.Start("x");
+            Ok(h4.State == HelperStates.Declined && h4.Problem.Contains("said no"), "helper: no at the Windows prompt -> stays off, says why");
+        }
+
+        // ---------------- alerts wait for the game
+        static void AlertQueue()
+        {
+            var now = new DateTime(2026, 11, 28, 20, 0, 0); string mode = AlertModes.All;
+            var a = new AlertCenter { Now = () => now, Mode = () => mode };
+            var shown = new List<string>(); a.Toast = (t, x) => shown.Add(t + " | " + x);
+            a.Raise(EventKinds.Spike, "Ping spike: 200 ms", true, true);
+            a.Raise(EventKinds.Loss, "Losing 6%", true, true);
+            a.Raise(EventKinds.Download, "Steam big download", true, true);
+            a.Raise(EventKinds.Switch, "switched", false, true);
+            Ok(shown.Count == 0 && a.Pending == 3 && a.List().Count == 4, "alerts: nothing pops up during a game; all on the timeline");
+            a.GameEnded("VALORANT");
+            Ok(shown.Count == 1 && shown[0].StartsWith("While you played VALORANT") && shown[0].Contains("1 ping spike") && shown[0].Contains("1 big download") && a.Pending == 0, "alerts: one summary when the game ends");
+            a.GameEnded("VALORANT");
+            Ok(shown.Count == 1, "alerts: no empty summary");
+            a.Raise(EventKinds.Loss, "Losing 8%", true, false);
+            Ok(shown.Count == 2 && shown[1].StartsWith("Losing packets"), "alerts: outside games a toast right away");
+            now = now.AddMinutes(1); a.Raise(EventKinds.Loss, "Losing 9%", true, false);
+            Ok(shown.Count == 2, "alerts: the same kind again within 5 minutes stays quiet");
+            a.Raise(EventKinds.Spike, "spike", false, false);
+            Ok(shown.Count == 2, "alerts: spikes outside games are timeline only");
+            mode = AlertModes.AfterGames; now = now.AddMinutes(10); a.Raise(EventKinds.Offline, "No connection", true, false);
+            Ok(shown.Count == 2, "alerts: 'only after games' -> no toast outside games");
+            a.Raise(EventKinds.Spike, "s", true, true); a.GameEnded(null);
+            Ok(shown.Count == 3 && shown[2].StartsWith("While you were in full screen |"), "alerts: 'only after games' still sums up the game");
+            mode = AlertModes.None; a.Raise(EventKinds.Loss, "x", true, true); a.Raise(EventKinds.Offline, "y", true, false); a.GameEnded("G");
+            Ok(shown.Count == 3 && a.List().Any(e => e.Text == "x"), "alerts: 'no alerts at all' -> no toasts, the timeline still records");
+            var f = Path.Combine(Dir, "timeline.csv"); madeFiles.Add(f);
+            a.Save(f); var b = new AlertCenter { Now = () => now }; b.Load(f);
+            Ok(b.List().Count == a.List().Count && b.List().Any(e => e.DuringGame && e.Kind == EventKinds.Download), "timeline: saved and loaded (24 h)");
+            var old = new AlertCenter { Now = () => now.AddHours(30) }; old.Load(f);
+            Ok(old.List().Count == 0, "timeline: older than 24 hours is dropped");
+        }
+
+        // ---------------- history roll-up
+        static void HistoryRollup()
+        {
+            var h = new HistoryBook(); var t = new DateTime(2026, 11, 28, 18, 0, 0, DateTimeKind.Utc);
+            for (int s = 0; s < 60; s++) h.AddSecond(t.AddSeconds(s), s == 59 ? double.NaN : 10 + s % 10, 100, 10, false);
+            for (int s = 60; s < 120; s++) h.AddSecond(t.AddSeconds(s), null, 300, 30, s > 100);
+            h.AddSecond(t.AddSeconds(120), 20, 0, 0, false);
+            var l = h.List();
+            Ok(l.Count == 2, "history: one row per finished minute");
+            Ok(l[0].PingP95 == 19 && Near(l[0].LossPct, 100.0 / 60, 1e-9) && Near(l[0].DownKBps, 100, 1e-9) && !l[0].Gaming, "history: p95, loss and average speed per minute");
+            Ok(double.IsNaN(l[1].PingP95) && double.IsNaN(l[1].LossPct) && Near(l[1].DownKBps, 300, 1e-9) && l[1].Gaming, "history: a minute without pings has no ping numbers; gaming if any second was");
+            h.Flush(); Ok(h.List().Count == 3, "history: flush rolls up the current minute");
+            for (int m = 0; m < 1500; m++) h.AddSecond(t.AddMinutes(3 + m), 15, 1, 1, false);
+            l = h.List();
+            Ok(l.Count <= HistoryBook.KeepMinutes && l[0].Minute > HistoryBook.MinuteOf(t), "history: only the last 24 hours are kept");
+            var f = Paths.HistoryFile; madeFiles.Add(f); madeFiles.Add(f + ".tmp");
+            h.Save(f); var back = new HistoryBook(); back.Load(f, t.AddMinutes(1502));
+            Ok(back.List().Count == h.List().Count && Near(back.List().Last().PingP95, 15, 0.01), "history: saved and loaded");
+            var text = File.ReadAllText(f);
+            Ok(!Regex.IsMatch(text, @"\d+\.\d+\.\d+\.\d+") && text.StartsWith("minute,ping_p95_ms"), "history file: numbers only, no addresses");
+        }
+
+        // ---------------- Hallow VPN / Torrents status.json
+        static void SiblingsRead()
+        {
+            var vd = Path.Combine(Dir, "siblings"); var v = Path.Combine(vd, "HallowVPN"); var tr = Path.Combine(vd, "HallowTorrents");
+            Directory.CreateDirectory(v); Directory.CreateDirectory(tr); madeDirs.Add(vd); madeDirs.Add(v); madeDirs.Add(tr);
+            var vf = Path.Combine(v, "status.json"); var tf = Path.Combine(tr, "status.json"); madeFiles.Add(vf); madeFiles.Add(tf);
+            Ok(!Siblings.Vpn().Running && !Siblings.Torrents().Running, "siblings: no status.json -> not running");
+            var now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            File.WriteAllText(vf, "{\"app\":\"VPN\",\"updated\":\"" + now + "\",\"running\":true,\"connected\":true,\"protocol\":\"NordLynx\",\"server\":\"uk2187\"}");
+            File.WriteAllText(tf, "{\"app\":\"Torrents\",\"updated\":\"" + now + "\",\"running\":true,\"downKBps\":1234.5,\"upKBps\":321,\"active\":2}");
+            var vs = Siblings.Vpn(); var ts = Siblings.Torrents();
+            Ok(vs.Running && vs.Connected && vs.Protocol == "NordLynx" && vs.Server == "uk2187", "siblings: Hallow VPN connected, protocol, server");
+            Ok(ts.Running && Near(ts.DownKBps, 1234.5, 1e-9) && Near(ts.UpKBps, 321, 1e-9) && ts.Active == 2, "siblings: Hallow Torrents speeds");
+            File.WriteAllText(vf, "{\"updated\":\"2020-01-01T00:00:00\",\"running\":true,\"connected\":true}");
+            Ok(!Siblings.Vpn().Running, "siblings: a stale status.json counts as not running");
+            File.WriteAllText(tf, "{\"updated\":\"" + now + "\",\"running\":false,\"downKBps\":5}");
+            Ok(!Siblings.Torrents().Running, "siblings: running false");
+            File.WriteAllText(tf, "not json");
+            Ok(!Siblings.Torrents().Running, "siblings: a broken file is ignored");
+        }
+
+        // ---------------- the engine on the fake network with a fake clock
+        static Engine NewEngine(out FakeNet net, out FakeProcesses procs, Func<DateTime> clock, FakePinger p)
+        {
+            net = FakeNet.Sample(); net.Auto = false; procs = new FakeProcesses();
+            foreach (var kv in net.Procs) procs.Procs.Add(new ProcInfo { Pid = kv.Key, Name = kv.Value.Item1.ToLowerInvariant(), Path = kv.Value.Item2 });
+            var s = new NetSettings(); s.Fix();
+            var e = new Engine(s, net, p, procs) { Now = clock, FullScreenNow = () => false, VpnSource = () => new VpnState(), TorrentsSource = () => new TorrentsState() };
+            return e;
+        }
+        static void EngineRun()
+        {
+            var t = new DateTime(2026, 11, 28, 21, 0, 0); FakeNet net; FakeProcesses procs;
+            var e = NewEngine(out net, out procs, () => t, FakePinger.Scenario("spiky"));
+            var shown = new List<string>(); e.Alerts.Toast = (a, b) => shown.Add(a);
+            e.Games.Extra = () => new string[0];
+            for (int i = 0; i < 3; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            Ok(e.Active != null && e.Active.Kind == Kinds.WiFi && e.Physical == e.Active, "engine: the public-facing adapter (Wi-Fi)");
+            Ok(Near(e.Rates.ActiveDownKBps, 420, 1), "engine: live download speed");
+            Ok(e.Pings.Get(TargetKeys.Router).Target.ToString() == "192.168.1.1" && e.Pings.Get(TargetKeys.Public).Target.ToString() == "1.1.1.1" && e.Pings.Get(TargetKeys.Dns) != null, "engine: router, DNS and public targets");
+            Ok(e.Pings.Get(TargetKeys.Game) == null && e.MainKey == TargetKeys.Public, "engine: no game -> no game target; public is the main one");
+            e.S.PublicOn = false; e.UpdateTargets();
+            Ok(e.Pings.Get(TargetKeys.Public) == null && e.MainKey == TargetKeys.Router, "engine: public target off -> not pinged");
+            e.S.PublicOn = true;
+            // a game starts: found by name, its server from the TCP table (no helper)
+            e.Games.Extra = () => new[] { "valorant-win64-shipping" };
+            for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            Ok(e.GameKey == "valorant-win64-shipping" && e.Gaming && e.GameName == "VALORANT", "engine: the game is detected (" + e.GameName + ")");
+            Ok(e.GameTarget != null && e.GameTarget.Ip.ToString() == "203.0.113.50" && e.GameTarget.How == "tcp", "engine: the game's server from its TCP connections");
+            Ok(e.Pings.Get(TargetKeys.Game) != null && e.Pings.Get(TargetKeys.Game).Label == "VALORANT's server", "engine: the game's server is pinged");
+            // play for a while: the scripted spikes and loss land on the timeline, nothing pops up
+            for (int i = 0; i < 200; i++) { t = t.AddSeconds(1); net.Advance(1); e.Pings.ProbeAll(); e.Tick(); }
+            Ok(e.MainKey == TargetKeys.Game, "engine: the game's server is the main target while it answers");
+            var spikes = e.Alerts.List().Where(x => x.Kind == EventKinds.Spike).ToList();
+            Ok(spikes.Count >= 1 && spikes.All(x => x.DuringGame) && shown.Count == 0, "engine: spikes during the game -> timeline only (" + spikes.Count + ")");
+            // a big download while gaming (adapter level, no helper)
+            net.List[0].DownKBps = 6000; for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); }
+            var dl = e.Alerts.List().FirstOrDefault(x => x.Kind == EventKinds.Download);
+            Ok(dl != null && dl.Text.Contains("per-app bandwidth") && shown.Count == 0, "engine: big download while gaming (adapter level, says how to see which app)");
+            net.List[0].DownKBps = 400;
+            // the game ends -> one summary toast
+            e.Games.Extra = () => new string[0];
+            for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); }
+            Ok(!e.Gaming && shown.Count == 1 && shown[0].StartsWith("While you played VALORANT"), "engine: one summary toast after the game");
+            Ok(e.Pings.Get(TargetKeys.Game) == null, "engine: the game's server isn't pinged after the game");
+            // with the helper: per-app big download names the app
+            var e2 = NewEngine(out net, out procs, () => t, FakePinger.Scenario("good"));
+            e2.Games.Extra = () => new[] { "valorant-win64-shipping" }; e2.Helper.State = HelperStates.On;
+            var agg = new Aggregator(); var rnd = new Random(5);
+            for (int i = 0; i < 12; i++)
+            {
+                t = t.AddSeconds(1); net.Advance(1);
+                foreach (var x in FakeNet.HelperEvents(rnd)) agg.Add(x);
+                for (int k = 0; k < 40; k++) agg.Add(new NetEvent { Pid = 2200, Bytes = 64000, Remote = A("198.51.100.20"), RemotePort = 443 });   // Steam: 5 MB/s on top
+                e2.Helper.Take(agg.Take(t.ToUniversalTime())); e2.Tick();
+            }
+            var d2 = e2.Alerts.List().FirstOrDefault(x => x.Kind == EventKinds.Download);
+            Ok(d2 != null && d2.Text.StartsWith("Steam started a big download"), "engine with the helper: the big download names the app");
+            Ok(e2.GameTarget != null && e2.GameTarget.How == "udp" && e2.GameTarget.Ip.ToString() == "203.0.113.50", "engine with the helper: the game's UDP server is found");
+            // status numbers
+            var st = e2.StatusNumbers(); var json = Family.Json(st);
+            Ok(st.ContainsKey("pingMs") && st.ContainsKey("lossPct") && st.ContainsKey("downKBps") && (bool)st["helper"] && (bool)st["gameTarget"], "status: ping / loss / speeds / helper / game target");
+            Ok(!Regex.IsMatch(json, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}") && !json.Contains("VALORANT") && !json.ToLowerInvariant().Contains("steam") && !json.Contains("Made-up network") && !json.Contains("Wi-Fi\""), "status: no IPs, no app / game names, no network name");
+            e.Dispose(); e2.Dispose();
+            // the diagnosis from the engine
+            var e3 = NewEngine(out net, out procs, () => t, FakePinger.Scenario("isp"));
+            e3.Tick(); e3.Tick();
+            Ok(e3.StartDiagnosis(true) && e3.LastVerdict != null && e3.LastVerdict.Kind == VerdictKinds.Isp && e3.Alerts.List().Any(x => x.Kind == EventKinds.Diag), "engine: diagnose (fake ISP trouble) -> ISP, logged");
+            e3.Dispose();
+        }
+
+        // ---------------- the pipe and status.json
+        static void PipeAndStatus()
+        {
+            var c = new Controller(false);   // test mode: FakeNet, FakePinger, made-up processes
+            c.E.Tick(); c.E.Pings.ProbeAll(); c.E.Tick();
+            Ok(c.E.Net is FakeNet && c.E.Pinger is FakePinger && c.E.Helper.TestMode, "controller in test mode uses the fake network and never elevates");
+            var ping = c.Command("ping");
+            Ok(ping.StartsWith("ok ") && ping.Contains("\"app\":\"Net\"") && ping.Contains("\"version\":\"1.0\""), "pipe: ping");
+            var status = c.Command("status");
+            Ok(status.StartsWith("ok ") && status.Contains("\"downKBps\"") && status.Contains("\"pingMs\"") && status.Contains("\"helper\":false"), "pipe: status has the numbers");
+            Ok(!Regex.IsMatch(status, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}") && !Regex.IsMatch(status, "[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}", RegexOptions.IgnoreCase) && !status.Contains("Made-up network") && !status.Contains("VALORANT") && !status.ToLowerInvariant().Contains("firefox") && !status.Contains("192.168"), "pipe: status - no IP addresses, no Wi-Fi name, no app names");
+            var dg = c.Command("diagnose");
+            Ok(dg.StartsWith("ok ") && dg.Contains("\"started\":true"), "pipe: diagnose starts the check");
+            Ok(c.Command("diagnose").Contains("\"started\":false"), "pipe: a second diagnose while one runs doesn't start another");
+            Ok(c.Command("open nowhere").StartsWith("error use open"), "pipe: open with an unknown page");
+            Ok(c.Command("frobnicate") == "error unknown command" && c.Command("") == "error no command", "pipe: unknown / empty commands");
+            var items = c.MenuItems();
+            Ok(items.Count == 5 && Family.Json(items).Contains("\"diagnose\""), "pipe: menu for Hallow Hub");
+            Ok(c.Invoke("nope") == "unknown item", "pipe: invoke unknown item");
+            // over the real (test) pipe
+            Family.Serve("Net", c.Command);
+            Ok(Family.PipeName("Net").Contains(".test"), "pipe: test mode has its own pipe name");
+            string reply = null; var until = DateTime.UtcNow.AddSeconds(5);
+            while (reply == null && DateTime.UtcNow < until) { reply = Family.Send("Net", "ping", 3000); if (reply == null) Thread.Sleep(100); }
+            Ok(reply != null && reply.StartsWith("ok ") && reply.Contains("Net"), "pipe: answers over the named pipe");
+            // status.json
+            Family.WriteStatus(c.StatusJson()); var sf = Path.Combine(Dir, "status.json"); madeFiles.Add(sf); madeFiles.Add(sf + ".tmp");
+            var sj = File.ReadAllText(sf);
+            Ok(sj.Contains("\"app\":\"Net\"") && sj.Contains("\"running\":true") && !Regex.IsMatch(sj, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}") && !sj.Contains("Made-up network"), "status.json: written, numbers only");
+            var w = new DateTime(2026, 1, 1); var until2 = DateTime.UtcNow.AddSeconds(25);
+            while (c.E.Diagnosing && DateTime.UtcNow < until2) Thread.Sleep(200);
+            c.StopForTests(); Family.Stopping = true;
+        }
+
+        // ---------------- every page draws (made-up data, like --snap), light and dark
+        static void Pages()
+        {
+            foreach (var light in new[] { false, true })
+            {
+                Look.IsLight = light; Program.LoadTheme(Application.Current);
+                var c = Snaps.Seeded(); var mw = new MainWindow(c);
+                bool all = true;
+                foreach (var p in Controller.PageIds)
+                {
+                    mw.Go(p);
+                    var content = (UIElement)mw.Content; mw.Content = null; var host = new System.Windows.Controls.Border { Width = 1100, Child = content };
+                    host.Measure(new Size(1100, double.PositiveInfinity)); host.Arrange(new Rect(host.DesiredSize));
+                    var text = Texts(host);
+                    if (text.Any(x => x.StartsWith("Couldn't draw"))) { all = false; Console.WriteLine("  page failed: " + p); }
+                    mw.Content = host.Child; host.Child = null;
+                }
+                Ok(all, "every page draws (" + (light ? "light" : "dark") + ")");
+                mw.Go("overview");
+                var c2 = (UIElement)mw.Content; mw.Content = null; var h2 = new System.Windows.Controls.Border { Width = 1100, Child = c2 }; h2.Measure(new Size(1100, double.PositiveInfinity)); h2.Arrange(new Rect(h2.DesiredSize));
+                var ov = Texts(h2);
+                Ok(!ov.Any(x => x.Contains("Made-up network")) && ov.Any(x => x.StartsWith("Wi-Fi - signal 78%")), "overview: 'Wi-Fi' + signal, the network name hidden by default");
+                mw.Content = h2.Child; h2.Child = null;
+                c.S.ShowNetworkName = true; c.E.Wifi = c.E.Net.Wifi(c.E.Physical, true); mw.Go("overview");
+                var c3 = (UIElement)mw.Content; mw.Content = null; var h3 = new System.Windows.Controls.Border { Width = 1100, Child = c3 }; h3.Measure(new Size(1100, double.PositiveInfinity)); h3.Arrange(new Rect(h3.DesiredSize));
+                Ok(Texts(h3).Any(x => x.Contains("Made-up network")), "overview: the network name when 'show network name' is ticked");
+                mw.Content = h3.Child; h3.Child = null;
+                mw.CloseForReal(); c.E.Dispose();
+            }
+        }
+        static List<string> Texts(DependencyObject root)
+        {
+            var l = new List<string>();
+            if (root is System.Windows.Controls.TextBlock) l.Add(((System.Windows.Controls.TextBlock)root).Text);
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++) l.AddRange(Texts(System.Windows.Media.VisualTreeHelper.GetChild(root, i)));
+            return l;
+        }
+
+        static void Cleanup()
+        {
+            foreach (var f in madeFiles.Concat(new[] { Path.Combine(Dir, "notice.log"), Path.Combine(Dir, "settings.json"), Path.Combine(Dir, "timeline.csv.tmp") }).Distinct())
+                try { if (File.Exists(f)) File.Delete(f); } catch { }
+            foreach (var d in madeDirs.OrderByDescending(x => x.Length))
+                try { if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d); else if (Directory.Exists(d)) Console.WriteLine("left behind (not empty): " + d); } catch { }
+        }
+    }
+}

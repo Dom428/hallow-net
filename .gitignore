@@ -1,0 +1,5 @@
+# build output
+HallowNet.exe
+tests/NetTests.exe
+snaps/
+package/HallowNet.exe

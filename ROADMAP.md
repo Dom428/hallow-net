@@ -1,0 +1,22 @@
+# Hallow Net roadmap
+
+## Done
+
+| Version | What it added |
+|---|---|
+| **1.0** | Overview: live down / up for the public-facing adapter (`GetBestInterface`) and every adapter (`GetIfTable2` 64-bit counters, wrap / reset handling), Wi-Fi details via `WlanQueryInterface` + the connected BSSID's frequency (SSID hidden unless ticked), Ethernet link speed, Hallow VPN and Hallow Torrents from their status.json. Apps: connections per app from the TCP / UDP owner-PID tables, icons, sort, remote ends with reverse DNS on click, "Ping this". Ping: router / DNS / public target / the game's server once a second (`IcmpSendEcho2Ex`), p50 / p95 / jitter / loss / spikes with graphs. Diagnose: 20-second side-by-side check with a TTL-limited route, plain-words verdicts (Wi-Fi, home, ISP, internet, game, VPN overhead, good, offline), outside-the-tunnel probe from the physical adapter's address. Alerts: toasts never over games (queued, one summary after), big-download-while-gaming, modes incl. none; Timeline. History: 24 h per-minute CSV. Optional per-app helper (UAC each start; ETW Kernel-Network; user-only pipe with token; exits with Net). Family: pipe (`ping status open diagnose menu invoke quit`), status.json numbers only, Hub's one icon, theme.json, crash reports, updater, `--snap`, `--net-check`, `--etl-check` |
+
+## Ideas
+
+| Idea | Notes |
+|---|---|
+| Run the helper on a real game | 1.0's ETW session was never started during development (safety rules). First real run: check event IDs 10/11/26/27/42/43/58/59 arrive with the expected payload, PID attribution, the bytes-per-second against the adapter counters, CPU cost at 1 Gbit/s |
+| No-UAC path for Performance Log Users | Members of that group may start ETW sessions without elevation (the development account is one). Try the session in-process first and fall back to the UAC helper - still only when the user switches per-app bandwidth on |
+| Per-app history | The helper's per-process totals rolled up per minute (top 5 apps), kept 24 h - opt-in, since it stores app names |
+| UDP game servers without the helper | Watch `GetExtendedUdpTable` for the game's ports and match with a short ETW-free heuristic (e.g. ask the user to pick from the game's recent TCP + DNS answers) - probably not reliable enough |
+| Packet-level jitter for the game | Ping the game server with UDP (if it echoes) or measure from the helper's send / receive timing - the real game path instead of ICMP |
+| Bufferbloat check | Ping the router and public target while a big download runs (the user starts one) and show how much latency rises under load - no speed-test server, the user's own traffic |
+| Wi-Fi roaming / band changes on the Timeline | BSSID / band / channel changes as events (needs location access; never stores the SSID) |
+| IPv6 public target by default when IPv4 is CGNAT-only | Pick `2606:4700:4700::1111` when the active adapter only has IPv6 to the internet |
+| Toast actions | "Open Timeline" / "Run the check" buttons on the after-game summary |
+| Hub / Setup / Remote integration | See README "What Hub, Setup and Remote need to add later" |
