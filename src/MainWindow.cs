@@ -47,47 +47,121 @@ namespace HallowNet
         public void Tick()
         {
             ticks++;
+            try { UpdateStatus(); } catch { }
             if (Page == "settings") { if (helperSeen != E.Helper.State) Refresh(); return; }
             if (Page == "apps" && ticks % 2 == 1) return;
             if (Page == "history" && ticks % 30 != 0) return;
             Refresh();
         }
 
+        // v1.1 (the Hallow Hub 2.28 look): text tabs along the top with the accent underline, Diagnose now / More / Settings on the
+        // right, the page full width under them (its content centred), and a slim status bar at the bottom
         FrameworkElement Build()
         {
             var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) }); g.ColumnDefinitions.Add(new ColumnDefinition());
-            var left = new Border { Background = Ui.Res("Panel"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(0, 0, 1, 0) };
-            nav = new StackPanel { Margin = new Thickness(14, 18, 14, 14) };
-            var title = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 0, 2) };
-            title.Children.Add(new TextBlock { Text = "HALLOW", FontSize = 19, FontWeight = FontWeights.Bold, Foreground = Accent.Brush });
-            title.Children.Add(new TextBlock { Text = " Net", FontSize = 19, FontWeight = FontWeights.SemiBold });
-            nav.Children.Add(title);
-            nav.Children.Add(new TextBlock { Text = "v" + Program.Version, FontSize = 11.5, Foreground = Ui.Res("Muted"), Margin = new Thickness(5, 0, 0, 18) });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            g.RowDefinitions.Add(new RowDefinition());
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var top = new Border { BorderBrush = Ui.Res("PanelHi"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 0, 12, 0) };
+            var bar = new DockPanel { LastChildFill = true };
+            var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 18, 0) };
+            try { var src = Program.AppIcon(); if (src != null) title.Children.Add(new Image { Source = src, Width = 22, Height = 22, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center }); } catch { }
+            title.Children.Add(new TextBlock { Text = "HALLOW", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Accent.Brush, VerticalAlignment = VerticalAlignment.Center });
+            title.Children.Add(new TextBlock { Text = " Net", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+            title.ToolTip = "Hallow Net " + Program.Version;
+            DockPanel.SetDock(title, Dock.Left); bar.Children.Add(title);
+            // right: the main action, the rarer things in "More", Settings
+            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var dg = new Button { Content = "Diagnose now", Style = Ui.St("Btn"), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 6, 0), ToolTip = "Is it my Wi-Fi, my internet or the game? (20 seconds)" };
+            dg.Click += (s, e) => { E.StartDiagnosis(); Go("diagnose"); };
+            right.Children.Add(dg);
+            var more = new Button { Content = "More", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), Margin = new Thickness(0, 0, 2, 0), ToolTip = "More" };
+            more.Click += (s, e) => { var m = MoreMenu(); m.PlacementTarget = more; m.Placement = PlacementMode.Bottom; m.IsOpen = true; };
+            right.Children.Add(more);
+            gear = new ToggleButton { Content = "Settings", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), ToolTip = "Settings" };
+            gear.Click += (s, e) => Go(Page == "settings" ? "overview" : "settings");
+            right.Children.Add(gear);
+            DockPanel.SetDock(right, Dock.Right); bar.Children.Add(right);
+            nav = new StackPanel { Orientation = Orientation.Horizontal };
             for (int i = 0; i < Controller.PageIds.Length; i++)
             {
-                var id = Controller.PageIds[i];
-                var b = new ToggleButton { Content = PageNames[i], Style = Ui.St("Chip"), HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(12, 8, 12, 8), Tag = id };
+                var id = Controller.PageIds[i]; if (id == "settings") continue;   // Settings is the gear on the right
+                var b = new ToggleButton { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id };
                 b.Click += (s, e) => Go(id);
                 nav.Children.Add(b);
             }
-            var dg = new Button { Content = "Diagnose now", Style = Ui.St("Accent"), Margin = new Thickness(0, 14, 0, 0), Padding = new Thickness(12, 8, 12, 8), ToolTip = "Is it my Wi-Fi, my internet or the game? (20 seconds)" };
-            dg.Click += (s, e) => { E.StartDiagnosis(); Go("diagnose"); };
-            nav.Children.Add(dg);
-            left.Child = nav; g.Children.Add(left);
+            bar.Children.Add(nav);
+            top.Child = bar; g.Children.Add(top);
             body = new ContentControl();
-            scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            Grid.SetColumn(scroll, 1); g.Children.Add(scroll);
+            scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            Grid.SetRow(scroll, 1); g.Children.Add(scroll);
+            // the slim status bar: a running check's progress, the helper, and the live numbers
+            var sb = new Border { BorderBrush = Ui.Res("PanelHi"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(18, 0, 18, 0), Height = 30 };
+            var sd = new DockPanel { LastChildFill = true };
+            statusRight = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(statusRight, Dock.Right); sd.Children.Add(statusRight);
+            statusLeft = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };   // the text trims when the window is narrow
+            sd.Children.Add(statusLeft);
+            sb.Child = sd; Grid.SetRow(sb, 2); g.Children.Add(sb);
             return g;
         }
+        ToggleButton gear; TextBlock statusRight; DockPanel statusLeft;
+
+        MenuItem MI(string text, string icon, Action act)
+        {
+            var mi = new MenuItem { Header = text, Icon = icon == null ? null : Icons.Make(icon, 13, Ui.Res("Text")) };
+            if (act != null) mi.Click += (s, e) => act();
+            return mi;
+        }
+        // the top bar's "More": the rarer things (each is also on its page)
+        ContextMenu MoreMenu()
+        {
+            var m = new ContextMenu();
+            var dg = MI(E.Diagnosing ? "Checking..." : "Diagnose now", "stethoscope", () => { E.StartDiagnosis(); Go("diagnose"); }); dg.IsEnabled = !E.Diagnosing; m.Items.Add(dg);
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("Open the history folder", "folder-open", () => c.OpenFolder(Paths.LocalDir)));
+            m.Items.Add(MI("Crash reports", "folder-open", () => c.OpenFolder(Crash.Dir)));
+            m.Items.Add(MI("Check for updates", "arrows-rotate", () => { c.CheckForUpdate(true); Go("settings"); }));
+            m.Items.Add(new Separator());
+            m.Items.Add(MI("Settings", "gear", () => Go("settings")));
+            return m;
+        }
+
+        // the bottom bar, once a second
+        void UpdateStatus()
+        {
+            if (statusLeft == null) return;
+            statusLeft.Children.Clear();
+            var d = E.Diag;
+            if (E.Diagnosing && d != null)
+            {
+                var track = new Border { Width = 90, Height = 4, CornerRadius = new CornerRadius(2), Background = Ui.Res("PanelHi"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+                track.Child = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(3, 0.9 * d.Progress) };
+                DockPanel.SetDock(track, Dock.Left); statusLeft.Children.Add(track);
+                statusLeft.Children.Add(StatusText("Checking your connection - " + d.Progress + "%"));
+            }
+            else
+            {
+                var parts = new List<string>();
+                var v = E.LastVerdict; if (v != null) parts.Add("Last check " + (v.When.Year > 2000 ? v.When.ToString("HH:mm", Inv) : "") + ": " + v.Title);
+                if (E.Helper.State == HelperStates.On) parts.Add("Per-app bandwidth on");
+                if (E.Gaming) parts.Add((E.GameName ?? "A full-screen app") + " running - alerts wait");
+                statusLeft.Children.Add(StatusText(string.Join("   ·   ", parts)));
+            }
+            var m = E.Main; var ms = m == null ? null : m.Stats(60, Now());
+            statusRight.Text = "Down " + Engine.Speed(E.Rates.ActiveDownKBps) + "   ·   Up " + Engine.Speed(E.Rates.ActiveUpKBps) + (ms != null && ms.Replied ? "   ·   Ping " + Classifier.Ms(ms.P50) : "");
+        }
+        TextBlock StatusText(string text) { return new TextBlock { Text = text, FontSize = 11.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }; }
 
         public void Refresh()
         {
             if (body == null) return;
+            try { UpdateStatus(); } catch { }
             if (IsVisible && Keyboard.FocusedElement is TextBox) return;
             foreach (var b in nav.Children.OfType<ToggleButton>()) b.IsChecked = (string)b.Tag == Page;
+            if (gear != null) gear.IsChecked = Page == "settings";
             helperSeen = E.Helper.State;
-            var sp = new StackPanel { Margin = new Thickness(26, 20, 26, 26) };
+            var sp = new StackPanel { Margin = new Thickness(32, 22, 32, 28), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Stretch };
             try
             {
                 switch (Page)
@@ -106,16 +180,21 @@ namespace HallowNet
         }
 
         // ---------------- little builders
-        static TextBlock H1(string text, string sub, StackPanel into)
+        static TextBlock H1(string text, string sub, StackPanel into) { return H1(text, sub, into, null); }
+        // v1.1: the page title (22 px), its muted line, and an optional quiet action on the right
+        static TextBlock H1(string text, string sub, StackPanel into, FrameworkElement action)
         {
-            into.Children.Add(new TextBlock { Text = text, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) });
-            var s = Ui.Small(sub ?? ""); s.Margin = new Thickness(0, 0, 0, 14); s.FontSize = 12; into.Children.Add(s); return s;
+            var d = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
+            if (action != null) { action.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(action, Dock.Right); d.Children.Add(action); }
+            d.Children.Add(new TextBlock { Text = text, FontSize = 22, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            into.Children.Add(d);
+            var s = Ui.Small(sub ?? ""); s.Margin = new Thickness(0, 0, 0, 18); s.FontSize = 12; s.MaxWidth = 820; s.HorizontalAlignment = HorizontalAlignment.Left; into.Children.Add(s); return s;
         }
         static Border Note(string text, string icon, bool warn)
         {
-            var b = new Border { Background = Pal.B("#1A1522"), BorderBrush = Ui.Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 8, 0, 0) };
+            var b = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 8, 0, 0) };
             var d = new DockPanel();
-            var ic = Icons.Make(icon, 13, warn ? Pal.B("#FFB060") : Accent.Brush); ic.Margin = new Thickness(0, 1, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ic, Dock.Left); d.Children.Add(ic);
+            var ic = Icons.Make(icon, 13, warn ? Pal.B("#FFB060") : Ui.Res("Muted")); ic.Margin = new Thickness(0, 1, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ic, Dock.Left); d.Children.Add(ic);
             d.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11.5, Foreground = warn ? Pal.B("#FFB060") : Ui.Res("Muted") });
             b.Child = d; return b;
         }
@@ -134,24 +213,48 @@ namespace HallowNet
             d.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap });
             return d;
         }
-        static FrameworkElement Big(string icon, string value, string unit, Brush color)
-        {
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 26, 0) };
-            var ic = Icons.Make(icon, 16, color); ic.Margin = new Thickness(0, 6, 8, 0); ic.VerticalAlignment = VerticalAlignment.Top; sp.Children.Add(ic);
-            sp.Children.Add(new TextBlock { Text = value, FontSize = 26, FontWeight = FontWeights.SemiBold });
-            sp.Children.Add(new TextBlock { Text = " " + unit, FontSize = 13, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) });
-            return sp;
-        }
         static FrameworkElement Stat(string label, string value, Brush color)
         {
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 22, 0), MinWidth = 70 };
-            sp.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = Ui.Res("Muted") });
-            sp.Children.Add(new TextBlock { Text = value, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = color ?? Ui.Res("Text") });
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 28, 0), MinWidth = 70 };
+            sp.Children.Add(new TextBlock { Text = label.ToUpperInvariant(), FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Muted") });
+            sp.Children.Add(new TextBlock { Text = value, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = color ?? Ui.Res("Text"), Margin = new Thickness(0, 2, 0, 0) });
             return sp;
         }
+        // v1.1: a dashboard tile - label, a big number, a muted line and (optionally) a sparkline. Panel surface, no border.
+        static Border Tile(string label, string value, string unit, string sub, Brush valueColor, Graph spark)
+        {
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = label.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Muted") });
+            var v = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            v.Children.Add(new TextBlock { Text = value, FontSize = 26, FontWeight = FontWeights.SemiBold, Foreground = valueColor ?? Ui.Res("Text") });
+            if (!string.IsNullOrEmpty(unit)) v.Children.Add(new TextBlock { Text = " " + unit, FontSize = 13, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) });
+            sp.Children.Add(v);
+            sp.Children.Add(new TextBlock { Text = sub ?? "", FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
+            if (spark != null) { spark.Margin = new Thickness(0, 10, 0, 0); sp.Children.Add(spark); }
+            return new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(10), Padding = new Thickness(18, 14, 18, 14), Child = sp };
+        }
+        // equal columns with an 12 px gap (the tiles row)
+        static Grid Columns(params UIElement[] items)
+        {
+            var g = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            for (int i = 0; i < items.Length; i++)
+            {
+                if (i > 0) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(items[i], i * 2); g.Children.Add(items[i]);
+            }
+            return g;
+        }
+        static Graph Spark(double[] values, Brush stroke, double minMax)
+        {
+            return new Graph { Spark = true, Height = 34, Points = values.Length, MinMax = minMax, Series = { new GraphSeries { Values = values, Stroke = stroke, Fill = true, Thickness = 1.4 } } };
+        }
+        // the loss tile's strip: a thin bar for each lost ping in the last 2 minutes, on a quiet baseline
+        static Graph LossStrip(double[] lost) { var g = Spark(lost, Bad, 1); g.Bars = true; g.Lines.Add(new GraphLine { Value = 0.02, Brush = Ui.Res("PanelHi") }); return g; }
         static Brush DownBrush { get { return Pal.B("#6EB6FF"); } }
         static Brush UpBrush { get { return Pal.B("#F2A65A"); } }
-        static Brush PingBrush { get { return Accent.Brush; } }
+        // v1.1: ping is a data colour (lilac), not the accent - the accent is kept for the main action, the open tab and progress
+        static Brush PingBrush { get { return Pal.B("#B08CFF"); } }
         static Brush Good { get { return Pal.B("#6ED28C"); } }
         static Brush Warn { get { return Pal.B("#FFB060"); } }
         static Brush Bad { get { return Pal.B("#E05A64"); } }
@@ -177,15 +280,34 @@ namespace HallowNet
         {
             H1("Overview", "What your connection is doing right now. Measured on this PC; nothing is sent anywhere.", sp);
             var act = E.Active; var ph = E.Physical;
-            var live = new StackPanel(); live.Children.Add(Ui.Label(act == null ? "NO CONNECTION" : "LIVE - " + act.KindWord.ToUpperInvariant() + (act.Name != act.KindWord ? " (" + act.Name + ")" : "")));
-            var big = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            big.Children.Add(Big("arrow-down", SpeedNum(E.Rates.ActiveDownKBps), SpeedUnit(E.Rates.ActiveDownKBps), DownBrush));
-            big.Children.Add(Big("arrow-up", SpeedNum(E.Rates.ActiveUpKBps), SpeedUnit(E.Rates.ActiveUpKBps), UpBrush));
+            // the four tiles: download, upload, ping, loss
             var m = E.Main; var ms = m == null ? null : m.Stats(60, Now());
-            if (ms != null && ms.Replied) big.Children.Add(Big("heart-pulse", Math.Round(ms.P50).ToString(Inv), "ms ping (" + ShortLabel(m) + ")", PingBrush));
-            live.Children.Add(big);
+            var dn = E.Rates.ActiveDown.ToArray(); var upv = E.Rates.ActiveUp.ToArray();
+            var where = act == null ? "no connection" : act.KindWord + " · now";
+            var tDown = Tile("Download", SpeedNum(E.Rates.ActiveDownKBps), SpeedUnit(E.Rates.ActiveDownKBps), where, null, Spark(Tail(dn, 120), DownBrush, 50));
+            var tUp = Tile("Upload", SpeedNum(E.Rates.ActiveUpKBps), SpeedUnit(E.Rates.ActiveUpKBps), where, null, Spark(Tail(upv, 120), UpBrush, 20));
+            Border tPing, tLoss;
+            if (ms != null && ms.Replied)
+            {
+                var pv = m.Samples(120, Now()); var vals = new double[120]; for (int i = 0; i < 120; i++) vals[i] = double.NaN;
+                var lost = new double[120];
+                foreach (var x in pv) { int i = 119 - (int)Math.Round((Now() - x.T).TotalSeconds); if (i >= 0 && i < 120) { vals[i] = x.Ms; lost[i] = double.IsNaN(x.Ms) ? 1 : 0; } }
+                tPing = Tile("Ping", Math.Round(ms.P50).ToString(Inv), "ms", ShortLabel(m) + " · jitter " + Classifier.Ms(ms.Jitter), ms.P95 >= 100 ? Warn : null, Spark(vals, PingBrush, 20));
+                tLoss = Tile("Packet loss", Classifier.Pct(ms.LossPct), null, "last minute · " + ms.Spikes + (ms.Spikes == 1 ? " spike" : " spikes"), ms.LossPct >= 2 ? Bad : ms.LossPct > 0 ? Warn : null, LossStrip(lost));
+            }
+            else
+            {
+                tPing = Tile("Ping", "-", null, m == null ? "nothing to ping" : "no replies yet", null, null);
+                tLoss = Tile("Packet loss", "-", null, "last minute", null, null);
+            }
+            sp.Children.Add(Columns(tDown, tUp, tPing, tLoss));
+
+            var live = new StackPanel();
+            var lh = new DockPanel();
+            var lg = Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush)); lg.Margin = new Thickness(0, 0, 0, 0); lg.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(lg, Dock.Right); lh.Children.Add(lg);
+            lh.Children.Add(Ui.Label(act == null ? "NO CONNECTION" : "LIVE - " + act.KindWord.ToUpperInvariant() + (act.Name != act.KindWord ? " (" + act.Name + ")" : "") + " - LAST 5 MINUTES"));
+            live.Children.Add(lh);
             live.Children.Add(SpeedGraph(E.Rates.ActiveDown, E.Rates.ActiveUp, 170));
-            live.Children.Add(Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush)));
             sp.Children.Add(Ui.Card(live));
 
             var con = new StackPanel(); con.Children.Add(Ui.Label("CONNECTION"));
@@ -233,6 +355,7 @@ namespace HallowNet
             }
             sp.Children.Add(Ui.Card(all));
         }
+        static double[] Tail(double[] a, int n) { if (a.Length <= n) return a; var r = new double[n]; Array.Copy(a, a.Length - n, r, 0, n); return r; }
         static double Last(Ring r) { var v = r.Last; return double.IsNaN(v) ? 0 : v; }
         static string SpeedNum(double kbps) { return kbps >= 1024 ? (kbps / 1024).ToString(kbps >= 10240 ? "0" : "0.0", Inv) : Math.Round(kbps).ToString(Inv); }
         static string SpeedUnit(double kbps) { return kbps >= 1024 ? "MB/s" : "KB/s"; }
@@ -248,26 +371,26 @@ namespace HallowNet
             if (!helperOn)
                 sp.Children.Add(Note(E.EStatsOn ? "TCP bytes come from Windows' extended TCP statistics (switched on by something else on this PC). For live speeds of every app, including UDP games and voice, switch on per-app bandwidth in Settings."
                     : "Showing connections per app. Windows only tells apps without admin rights WHO is connected, not how much they send - for live speeds per app, switch on per-app bandwidth in Settings (it asks Windows for permission each time).", "circle-info", false));
-            var sorts = new WrapPanel { Margin = new Thickness(0, 12, 0, 10) };
+            var sorts = new WrapPanel { Margin = new Thickness(0, 4, 0, 10) };
             sorts.Children.Add(new TextBlock { Text = "Sort by", Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
             foreach (var s in new[] { Tuple.Create(AppSorts.Connections, "Connections"), Tuple.Create(AppSorts.Down, "Download"), Tuple.Create(AppSorts.Up, "Upload"), Tuple.Create(AppSorts.Total, "This session"), Tuple.Create(AppSorts.Name, "Name") })
             {
                 var id = s.Item1;
-                var b = new ToggleButton { Content = s.Item2, Style = Ui.St("Chip"), IsChecked = AppSort == id, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(10, 5, 10, 5) };
+                var b = new ToggleButton { Content = s.Item2, Style = Ui.St("Pill"), IsChecked = AppSort == id, Margin = new Thickness(0, 0, 4, 0) };
                 b.Click += (o, e) => { AppSort = id; Refresh(); };
                 sorts.Children.Add(b);
             }
             sp.Children.Add(sorts);
             var list = new StackPanel();
             var head = AppGrid(); AddCell(head, 1, "App", true); AddCell(head, 2, "Connections", true); AddCell(head, 3, "Down", true); AddCell(head, 4, "Up", true); AddCell(head, 5, "This session", true);
-            head.Margin = new Thickness(10, 0, 10, 4); list.Children.Add(head);
+            head.Margin = new Thickness(10, 0, 10, 6); list.Children.Add(head);
             foreach (var r in AppBook.Sort(rows, AppSort))
             {
                 var g = AppGrid();
                 var icon = AppIcon(r); g.Children.Add(icon);
                 var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 var nl = new StackPanel { Orientation = Orientation.Horizontal };
-                nl.Children.Add(new TextBlock { Text = r.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 200 });
+                nl.Children.Add(new TextBlock { Text = r.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 230 });
                 if (r.IsGame) nl.Children.Add(Chip("game"));
                 if (r.Pids.Count > 1) nl.Children.Add(new TextBlock { Text = "  " + r.Pids.Count + " processes", FontSize = 11, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center });
                 name.Children.Add(nl);
@@ -276,7 +399,7 @@ namespace HallowNet
                 AddCell(g, 3, r.HaveBytes && helperOn ? Engine.Speed(r.DownBps / 1024) : "-", false);
                 AddCell(g, 4, r.HaveBytes && helperOn ? Engine.Speed(r.UpBps / 1024) : "-", false);
                 AddCell(g, 5, r.HaveBytes ? Engine.Bytes(r.TotalDown) + " / " + Engine.Bytes(r.TotalUp) : "-", false);
-                var b = new Button { Content = g, Style = Ui.St("Btn"), HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(0, 0, 0, 4), ToolTip = "Show " + r.Name + "'s connections" };
+                var b = new Button { Content = g, Style = Ui.St("Row"), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 2), ToolTip = "Show " + r.Name + "'s connections" };
                 var key = r.Key; b.Click += (o, e) => { AppDetail = key; Refresh(); };
                 list.Children.Add(b);
             }
@@ -287,18 +410,18 @@ namespace HallowNet
         static Grid AppGrid()
         {
             var g = new Grid();
-            foreach (var w in new[] { 34.0, 230, 210, 90, 90, 150 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
+            foreach (var w in new[] { 34.0, 0, 200, 90, 90, 150 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });   // v1.1: the name takes the room left
             return g;
         }
         static void AddCell(Grid g, int col, string text, bool head)
         {
-            var t = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = head ? Ui.Res("Muted") : Ui.Res("Text"), FontSize = head ? 11.5 : 12.5 };
+            var t = new TextBlock { Text = head ? text.ToUpperInvariant() : text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = head ? Ui.Res("Muted") : Ui.Res("Text"), FontSize = head ? 10.5 : 12.5, FontWeight = head ? FontWeights.SemiBold : FontWeights.Normal };
             Grid.SetColumn(t, col); g.Children.Add(t);
         }
         static FrameworkElement Chip(string text)
         {
-            return new Border { Background = Pal.Tint(60, "#B08CFF"), CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 1), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Pal.B("#B08CFF") } };
+            return new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 1, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Muted") } };
         }
         static readonly Dictionary<string, ImageSource> iconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
         FrameworkElement AppIcon(AppRow r)
@@ -328,7 +451,7 @@ namespace HallowNet
 
         void AppDetailPage(StackPanel sp, AppRow r, bool helperOn)
         {
-            var back = Ui.Btn("All apps", "Back to the list", () => { AppDetail = null; Refresh(); }); back.HorizontalAlignment = HorizontalAlignment.Left; back.Margin = new Thickness(0, 0, 0, 12);
+            var back = Ui.Ghost("All apps", "Back to the list", () => { AppDetail = null; Refresh(); }); back.HorizontalAlignment = HorizontalAlignment.Left; back.Margin = new Thickness(-10, -6, 0, 8);
             sp.Children.Add(back);
             H1(r.Name, (r.IsGame ? "The game that's running. " : "") + r.Pids.Count + (r.Pids.Count == 1 ? " process" : " processes") + " · " + r.Tcp + " TCP connections · " + r.Udp + " UDP ports" + (r.Path != null ? " · " + r.Path : ""), sp);
             if (helperOn && r.HaveBytes)
@@ -339,15 +462,15 @@ namespace HallowNet
                 sp.Children.Add(st);
             }
             var card = new StackPanel(); card.Children.Add(Ui.Label("REMOTE ENDS"));
-            var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            var lookup = Ui.Btn("Look up names", "Asks your DNS server for each address's name (reverse DNS) - only when you click", () => LookUpNames(r)); tools.Children.Add(lookup);
-            if (c.S.CustomTarget != null) { var stop = Ui.Btn("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); }); stop.Margin = new Thickness(8, 0, 0, 0); tools.Children.Add(stop); }
+            var tools = new WrapPanel { Margin = new Thickness(-10, -4, 0, 8) };
+            var lookup = Ui.Ghost("Look up names", "Asks your DNS server for each address's name (reverse DNS) - only when you click", () => LookUpNames(r)); tools.Children.Add(lookup);
+            if (c.S.CustomTarget != null) { var stop = Ui.Ghost("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); }); stop.Margin = new Thickness(4, 0, 0, 0); tools.Children.Add(stop); }
             card.Children.Add(tools);
             var eps = r.Endpoints.Where(e => e.Remote != null && !Addr.IsLoopback(e.Remote)).OrderByDescending(e => e.DownBps + e.UpBps).ThenBy(e => e.Udp).ThenBy(e => e.Remote.ToString(), StringComparer.Ordinal).ToList();
             if (eps.Count == 0) card.Children.Add(Ui.Small(r.Udp > 0 && !helperOn ? "Only UDP ports - Windows' UDP table doesn't say who they talk to. With per-app bandwidth on, the helper sees UDP remote ends too." : "No remote ends right now."));
             foreach (var e in eps.Take(60))
             {
-                var g = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                var g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
                 foreach (var wd in new[] { 46.0, 250, 110, 150, 120 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(wd) });
                 AddCell(g, 0, e.Udp ? "UDP" : "TCP", true);
                 string name; lock (rdns) rdns.TryGetValue(e.Remote.ToString(), out name);
@@ -357,8 +480,8 @@ namespace HallowNet
                 AddCell(g, 2, e.State ?? "", false);
                 AddCell(g, 3, e.DownBps + e.UpBps > 0 ? Engine.Speed(e.DownBps / 1024) + " / " + Engine.Speed(e.UpBps / 1024) : "", false);
                 var ip = e.Remote.ToString();
-                var pb = Ui.Btn("Ping this", "Ping this address continuously as \"your pick\" on the Ping page (instead of the automatic game server)", () => { c.S.CustomTarget = ip; c.S.Save(); E.UpdateTargets(); Go("ping"); });
-                pb.Padding = new Thickness(8, 3, 8, 3); pb.IsEnabled = Addr.IsPublic(e.Remote) || Addr.IsPrivate(e.Remote);
+                var pb = Ui.Ghost("Ping this", "Ping this address continuously as \"your pick\" on the Ping page (instead of the automatic game server)", () => { c.S.CustomTarget = ip; c.S.Save(); E.UpdateTargets(); Go("ping"); });
+                pb.Padding = new Thickness(8, 4, 8, 4); pb.HorizontalAlignment = HorizontalAlignment.Left; pb.IsEnabled = Addr.IsPublic(e.Remote) || Addr.IsPrivate(e.Remote);
                 Grid.SetColumn(pb, 4); g.Children.Add(pb);
                 card.Children.Add(g);
             }
@@ -403,7 +526,9 @@ namespace HallowNet
             var card = new StackPanel();
             var head = new DockPanel();
             var lab = new StackPanel { Orientation = Orientation.Horizontal };
-            lab.Children.Add(Icons.WithText(s.Key == TargetKeys.Game ? "gamepad" : s.Key == TargetKeys.Public ? "globe" : s.Key == TargetKeys.Router ? "house" : "server", s.Label, 13, Accent.Brush));
+            var lt = Icons.WithText(s.Key == TargetKeys.Game ? "gamepad" : s.Key == TargetKeys.Public ? "globe" : s.Key == TargetKeys.Router ? "house" : "server", s.Label, 14, Ui.Res("Muted"));
+            foreach (var tb in ((Panel)lt).Children.OfType<TextBlock>()) { tb.FontSize = 14; tb.FontWeight = FontWeights.SemiBold; tb.Foreground = Ui.Res("Text"); }
+            lab.Children.Add(lt);
             lab.Children.Add(new TextBlock { Text = "   " + s.Target, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Consolas"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             head.Children.Add(lab); card.Children.Add(head);
             if (s.Key == TargetKeys.Game && s.How != null) { var hw = Ui.Small(new GameTarget { How = s.How }.Describe()); hw.Margin = new Thickness(0, 2, 0, 0); card.Children.Add(hw); }
@@ -412,7 +537,7 @@ namespace HallowNet
                 card.Children.Add(Note("This address doesn't answer ping. Many game servers ignore ping on purpose, so this says nothing about your connection - the router and public target above still do.", "circle-info", false));
                 return Ui.Card(card);
             }
-            var stats = new WrapPanel { Margin = new Thickness(0, 10, 0, 8) };
+            var stats = new WrapPanel { Margin = new Thickness(0, 12, 0, 10) };
             stats.Children.Add(Stat("p50", Classifier.Ms(st.P50), null));
             stats.Children.Add(Stat("p95", Classifier.Ms(st.P95), st.P95 >= 100 ? Warn : null));
             stats.Children.Add(Stat("jitter", Classifier.Ms(st.Jitter), st.Jitter >= 15 ? Warn : null));
@@ -438,19 +563,22 @@ namespace HallowNet
         {
             H1("Is it my Wi-Fi, my internet or the game?", "One click, 20 seconds: your router, your ISP's first router, the public target and the game's server are pinged side by side, and Hallow Net says where the trouble starts.", sp);
             var d = E.Diag; var running = E.Diagnosing;
-            var top = new StackPanel();
-            var b = new Button { Content = running ? "Checking..." : E.LastVerdict == null ? "Run the check" : "Run it again", Style = Ui.St("Accent"), Padding = new Thickness(16, 9, 16, 9), HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = !running };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
+            var b = new Button { Content = running ? "Checking..." : E.LastVerdict == null ? "Run the check" : "Run it again", Style = Ui.St("Accent"), Padding = new Thickness(18, 9, 18, 9), IsEnabled = !running };
             b.Click += (s, e) => { E.StartDiagnosis(); Refresh(); };
-            top.Children.Add(b);
+            row.Children.Add(b);
             if (running && d != null)
             {
-                var track = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Pal.B("#3A3248"), Margin = new Thickness(0, 14, 0, 6) };
-                var fill = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(4, 7.6 * d.Progress) };
-                track.Child = fill; top.Children.Add(track);
-                top.Children.Add(Ui.Small(d.Step + " - " + d.Progress + "%"));
+                var prog = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+                var track = new Border { Width = 260, Height = 6, CornerRadius = new CornerRadius(3), Background = Ui.Res("PanelHi"), HorizontalAlignment = HorizontalAlignment.Left };
+                track.Child = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(4, 2.6 * d.Progress) };
+                prog.Children.Add(track);
+                var st = Ui.Small(d.Step + " - " + d.Progress + "%"); st.Margin = new Thickness(0, 5, 0, 0); prog.Children.Add(st);
+                row.Children.Add(prog);
             }
-            if (!c.S.PublicOn) top.Children.Add(Note("The public target is switched off in Settings, so the check can't find your ISP's router or test the internet - only your router and the game's server.", "circle-info", true));
-            sp.Children.Add(Ui.Card(top));
+            else row.Children.Add(new TextBlock { Text = "20 seconds · nothing leaves this PC but the pings", Foreground = Ui.Res("Muted"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) });
+            sp.Children.Add(row);
+            if (!c.S.PublicOn) { var n = Note("The public target is switched off in Settings, so the check can't find your ISP's router or test the internet - only your router and the game's server.", "circle-info", true); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
             var v = E.LastVerdict;
             if (v != null && !running) sp.Children.Add(VerdictCard(v, d));
         }
@@ -470,20 +598,23 @@ namespace HallowNet
                 case VerdictKinds.Offline: icon = "ban"; col = Bad; break;
                 default: icon = "circle-question"; col = Ui.Res("Muted"); break;
             }
-            card.Children.Add(Ui.Label("RESULT" + (v.When.Year > 2000 ? " - " + v.When.ToString("HH:mm", Inv) : "")));
-            var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            var ic = Icons.Make(icon, 24, col); ic.Margin = new Thickness(0, 0, 12, 0); head.Children.Add(ic);
-            head.Children.Add(new TextBlock { Text = v.Title, FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 720 });
+            card.Children.Add(Ui.Label("RESULT" + (v.When.Year > 2000 ? " · " + v.When.ToString("HH:mm", Inv) : "")));
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var sc = col as SolidColorBrush; var badge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
+                Background = sc == null ? Ui.Res("PanelHi") : new SolidColorBrush(Color.FromArgb(40, sc.Color.R, sc.Color.G, sc.Color.B)) };
+            var ic = Icons.Make(icon, 20, col); ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Center; badge.Child = ic;
+            DockPanel.SetDock(badge, Dock.Left); head.Children.Add(badge);
+            head.Children.Add(new TextBlock { Text = v.Title, FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
             card.Children.Add(head);
-            card.Children.Add(new TextBlock { Text = v.Text, TextWrapping = TextWrapping.Wrap, FontSize = 13, Margin = new Thickness(0, 0, 0, 12), MaxWidth = 780, HorizontalAlignment = HorizontalAlignment.Left });
+            card.Children.Add(new TextBlock { Text = v.Text, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 19, Margin = new Thickness(0, 0, 0, 6), MaxWidth = 780, HorizontalAlignment = HorizontalAlignment.Left });
             if (v.VpnNote != null) card.Children.Add(Note(v.VpnNote, "shield-halved", false));
-            var path = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+            var path = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
             path.Children.Add(Ui.Label("ALONG THE WAY"));
             foreach (var l in v.Lines) path.Children.Add(Bullet("chevron-right", l, Ui.Res("Muted")));
             card.Children.Add(path);
             if (d != null && d.Hops.Count > 0)
             {
-                var hops = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+                var hops = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
                 hops.Children.Add(Ui.Label("ROUTE TO THE PUBLIC TARGET (TTL PROBES)"));
                 foreach (var h in d.Hops) hops.Children.Add(new TextBlock { Text = "hop " + h.Item1 + "   " + (h.Item2 == null ? "* (no answer)" : h.Item2 + "   " + Classifier.Ms(h.Item3)), FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = Ui.Res("Muted") });
                 card.Children.Add(hops);
@@ -494,19 +625,17 @@ namespace HallowNet
         // ================================================================ Timeline
         void TimelinePage(StackPanel sp)
         {
-            H1("Timeline", "Spikes, packet loss, big downloads, network changes and checks from the last 24 hours. While you play, alerts land here instead of popping up; you get one summary when the game ends.", sp);
+            var clear = Ui.Ghost("Clear", "Empty the timeline", () => { E.Alerts.Clear(); Refresh(); });
+            H1("Timeline", "Spikes, packet loss, big downloads, network changes and checks from the last 24 hours. While you play, alerts land here instead of popping up; you get one summary when the game ends.", sp, clear);
             var ev = E.Alerts.List(); ev.Reverse();
-            var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-            tools.Children.Add(Ui.Btn("Clear", "Empty the timeline", () => { E.Alerts.Clear(); Refresh(); }));
-            sp.Children.Add(tools);
             var card = new StackPanel();
             if (ev.Count == 0) card.Children.Add(Ui.Small("Nothing yet - that's good news."));
             DateTime? day = null;
             foreach (var e in ev.Take(300))
             {
                 if (day != e.T.Date) { day = e.T.Date; var dl = Ui.Label(e.T.Date == Now().Date ? "TODAY" : e.T.ToString("dddd d MMMM", Inv).ToUpperInvariant()); dl.Margin = new Thickness(0, card.Children.Count == 0 ? 0 : 10, 0, 6); card.Children.Add(dl); }
-                var d = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-                var t = new TextBlock { Text = e.T.ToString("HH:mm:ss", Inv), Width = 66, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Consolas"), FontSize = 12, VerticalAlignment = VerticalAlignment.Top }; DockPanel.SetDock(t, Dock.Left); d.Children.Add(t);
+                var d = new DockPanel { Margin = new Thickness(0, 5, 0, 5) };
+                var t = new TextBlock { Text = e.T.ToString("HH:mm:ss", Inv), Width = 70, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Consolas"), FontSize = 12, VerticalAlignment = VerticalAlignment.Top }; DockPanel.SetDock(t, Dock.Left); d.Children.Add(t);
                 var col = e.Kind == EventKinds.Loss || e.Kind == EventKinds.Offline ? Bad : e.Kind == EventKinds.Spike || e.Kind == EventKinds.Download ? Warn : Ui.Res("Muted");
                 var ic = Icons.Make(e.Icon, 13, col); ic.Margin = new Thickness(0, 1, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ic, Dock.Left); d.Children.Add(ic);
                 if (e.DuringGame) { var tg = Chip("during game"); DockPanel.SetDock(tg, Dock.Right); tg.VerticalAlignment = VerticalAlignment.Top; d.Children.Add(tg); }
@@ -520,7 +649,8 @@ namespace HallowNet
         // ================================================================ History
         void HistoryPage(StackPanel sp)
         {
-            H1("History", "The last 24 hours, one point a minute: ping (95th percentile) and packet loss to the main target, and the average download / upload. Shaded = a game was running.", sp);
+            var folder = Ui.Ghost("Open the history folder", "%LOCALAPPDATA%\\HallowNet - history.csv and timeline.csv", () => c.OpenFolder(Paths.LocalDir));
+            H1("History", "The last 24 hours, one point a minute: ping (95th percentile) and packet loss to the main target, and the average download / upload. Shaded = a game was running.", sp, folder);
             var mins = E.History.List();
             long nowM = HistoryBook.MinuteOf(Now().ToUniversalTime());
             int n = HistoryBook.KeepMinutes;
@@ -549,17 +679,16 @@ namespace HallowNet
             var s3 = new StackPanel(); s3.Children.Add(Ui.Label("DOWNLOAD / UPLOAD (AVERAGE PER MINUTE)"));
             s3.Children.Add(new Graph { Height = 120, Points = n, MinMax = 50, Format = v => v >= 1024 ? (v / 1024).ToString("0.#", Inv) + " MB/s" : Math.Round(v).ToString(Inv) + " KB/s", LeftLabel = "24 h ago", RightLabel = "now", Bands = bands,
                 Series = { new GraphSeries { Values = dn, Stroke = DownBrush, Fill = true, Thickness = 1.2 }, new GraphSeries { Values = up, Stroke = UpBrush, Thickness = 1.2 } } });
-            s3.Children.Add(Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush), Tuple.Create("Game running", (Brush)Pal.Tint(90, "#B08CFF"))));
+            s3.Children.Add(Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush), Tuple.Create("Game running", (Brush)Pal.Tint(110, "#8F88A0"))));
             sp.Children.Add(Ui.Card(s3));
-            var tools = new WrapPanel();
-            tools.Children.Add(Ui.Btn("Open the history folder", "%LOCALAPPDATA%\\HallowNet - history.csv and timeline.csv", () => c.OpenFolder(Paths.LocalDir)));
-            sp.Children.Add(tools);
+            
             sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\history.csv): numbers per minute, no addresses, no names. Never sent anywhere."));
         }
 
         // ================================================================ Settings
         void SettingsPage(StackPanel sp)
         {
+            sp.MaxWidth = 880;   // v1.1: one calm column
             H1("Settings", "Everything here stays on this PC.", sp);
             // ---- the helper
             var hp = new StackPanel(); hp.Children.Add(Ui.Label("PER-APP BANDWIDTH (OPTIONAL HELPER)"));
@@ -571,12 +700,12 @@ namespace HallowNet
                 "It runs only while Hallow Net runs (and at most 6 hours), and stops its trace when it exits.",
                 "It reads traffic counts only - never the contents of anything you send or receive.",
                 "With it, the Apps page shows live speeds per app, UDP game servers are found, and \"big download while you're gaming\" names the app." })
-                hp.Children.Add(Bullet("check", line, Accent.Brush));
-            var modes = new WrapPanel { Margin = new Thickness(0, 12, 0, 6) };
+                hp.Children.Add(Bullet("check", line, Ui.Res("Muted")));
+            var modes = new WrapPanel { Margin = new Thickness(-2, 12, 0, 6) };
             foreach (var m in new[] { Tuple.Create(HelperModes.Off, "Off"), Tuple.Create(HelperModes.Session, "When I turn it on"), Tuple.Create(HelperModes.AtStart, "Ask each time Hallow Net starts") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Chip"), IsChecked = c.S.Helper == id, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 5, 10, 5) };
+                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Helper == id, Margin = new Thickness(0, 0, 4, 6) };
                 b.Click += (o, e) => { c.S.Helper = id; c.S.Save(); if (id == HelperModes.Off) c.TurnOffHelper(); Refresh(); };
                 modes.Children.Add(b);
             }
@@ -606,20 +735,20 @@ namespace HallowNet
             var box = new TextBox { Text = c.S.PublicTarget, Width = 170, Style = Ui.St("Field"), IsEnabled = c.S.PublicOn, ToolTip = "An IP address (IPv4 or IPv6). No names - nothing is looked up." };
             var saveT = Ui.Btn("Save", "Use this address", () => { IPAddress ip; if (IPAddress.TryParse(box.Text.Trim(), out ip)) { c.S.PublicTarget = ip.ToString(); c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); } else box.Text = c.S.PublicTarget; });
             saveT.Margin = new Thickness(8, 0, 0, 0);
-            var def = Ui.Btn("Use 1.1.1.1", "Cloudflare's public resolver (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
+            var def = Ui.Ghost("Use 1.1.1.1", "Cloudflare's public resolver (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(box); row.Children.Add(saveT); row.Children.Add(def); pt.Children.Add(row);
             pt.Children.Add(Ui.Switch("Ping the game's server while a game runs", c.S.PingGame, on => { c.S.PingGame = on; c.S.Save(); E.UpdateTargets(); }));
             pt.Children.Add(Ui.Small("How the game's server is found: with the helper on, the address the game sends the most UDP traffic to (that's the match). Without it, the game's TCP connections - which can be a login or matchmaking server - or an address you pick in Apps > the game > Ping this."));
-            if (c.S.CustomTarget != null) { var ct = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; ct.Children.Add(new TextBlock { Text = "Your pick: " + c.S.CustomTarget + "  ", VerticalAlignment = VerticalAlignment.Center }); ct.Children.Add(Ui.Btn("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); })); pt.Children.Add(ct); }
+            if (c.S.CustomTarget != null) { var ct = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; ct.Children.Add(new TextBlock { Text = "Your pick: " + c.S.CustomTarget + "  ", VerticalAlignment = VerticalAlignment.Center }); ct.Children.Add(Ui.Ghost("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); })); pt.Children.Add(ct); }
             sp.Children.Add(Ui.Card(pt));
 
             // ---- alerts
             var al = new StackPanel(); al.Children.Add(Ui.Label("ALERTS"));
-            var am = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            var am = new WrapPanel { Margin = new Thickness(-2, 0, 0, 6) };
             foreach (var m in new[] { Tuple.Create(AlertModes.All, "Toasts (never over a game)"), Tuple.Create(AlertModes.AfterGames, "Only a summary after games"), Tuple.Create(AlertModes.None, "No alerts at all") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Chip"), IsChecked = c.S.Alerts == id, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 5, 10, 5) };
+                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Alerts == id, Margin = new Thickness(0, 0, 4, 6) };
                 b.Click += (o, e) => { c.S.Alerts = id; c.S.Save(); Refresh(); };
                 am.Children.Add(b);
             }
@@ -652,11 +781,11 @@ namespace HallowNet
 
             // ---- look
             var lk = new StackPanel(); lk.Children.Add(Ui.Label("LOOK"));
-            var lw = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            var lw = new WrapPanel { Margin = new Thickness(-2, 0, 0, 6) };
             foreach (var m in new[] { Tuple.Create(Look.Follow, "Follow Hallow"), Tuple.Create(Look.Dark, "Dark"), Tuple.Create(Look.Light, "Light") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Chip"), IsChecked = c.S.Look == id, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(10, 5, 10, 5) };
+                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Look == id, Margin = new Thickness(0, 0, 4, 0) };
                 b.Click += (o, e) => { c.S.Look = id; c.S.Save(); c.ApplyLook(true); };
                 lw.Children.Add(b);
             }
@@ -667,12 +796,12 @@ namespace HallowNet
 
             // ---- about
             var ab = new StackPanel(); ab.Children.Add(Ui.Label("ABOUT"));
-            ab.Children.Add(new TextBlock { Text = "Hallow Net " + Program.Version, FontWeight = FontWeights.SemiBold });
+            ab.Children.Add(new TextBlock { Text = "Hallow Net " + Program.Version, FontWeight = FontWeights.SemiBold, FontSize = 14 });
             ab.Children.Add(Ui.Small(c.UpdateText ?? "Checks GitHub for updates once a day and asks before installing."));
             var ub = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-            if (c.HasUpdate) { var u = Ui.Btn("Update now", "Download, check and install the new version", () => c.InstallUpdate(this)); u.Margin = new Thickness(0, 0, 8, 0); ub.Children.Add(u); }
+            if (c.HasUpdate) { var u = Ui.Btn("Update now", "Download, check and install the new version", () => c.InstallUpdate(this)); u.Style = Ui.St("Accent"); u.Margin = new Thickness(0, 0, 8, 0); ub.Children.Add(u); }
             var cu = Ui.Btn("Check for updates", null, () => c.CheckForUpdate(true)); cu.Margin = new Thickness(0, 0, 8, 0); ub.Children.Add(cu);
-            ub.Children.Add(Ui.Btn("Crash reports", "Saved on this PC only", () => c.OpenFolder(Crash.Dir)));
+            ub.Children.Add(Ui.Ghost("Crash reports", "Saved on this PC only", () => c.OpenFolder(Crash.Dir)));
             ab.Children.Add(ub);
             ab.Children.Add(Ui.Small("Icons: Font Awesome Free (CC BY 4.0)."));
             sp.Children.Add(Ui.Card(ab));

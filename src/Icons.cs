@@ -22,7 +22,7 @@ namespace HallowNet
             { "Turn on", "user-shield" }, { "Turn off", "power-off" }, { "Look up names", "magnifying-glass" }, { "Ping this", "crosshairs" }, { "Stop pinging it", "xmark" },
             { "All apps", "layer-group" }, { "Clear", "trash-can" }, { "Save", "floppy-disk" }, { "Cancel", "xmark" }, { "x", "xmark" }, { "Close", "xmark" }, { "OK", "check" },
             { "Reset", "rotate-left" }, { "Check for updates", "arrows-rotate" }, { "Updating...", "spinner" }, { "Crash reports", "folder-open" }, { "Quit", "power-off" },
-            { "Open the history folder", "folder-open" }, { "Use 1.1.1.1", "rotate-left" }, { "Copy", "copy" },
+            { "Open the history folder", "folder-open" }, { "Use 1.1.1.1", "rotate-left" }, { "Copy", "copy" }, { "More", "ellipsis" }, { "Update now", "download" },
         };
         static readonly string[][] Prefixes = { new[] { "Update", "download" } };
         public static string ForLabel(string label)

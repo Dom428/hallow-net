@@ -23,27 +23,29 @@ namespace HallowNet
         public string LeftLabel, RightLabel;   // under the axis: "5 min ago" ... "now"
         public Brush GridBrush, TextBrush, MarkBrush, BandBrush;
         public bool Bars;                   // draw the first series as bars (history)
+        public bool Spark;                  // v1.1: a sparkline for the dashboard tiles - no grid, no labels, the full width
 
         public Graph() { SnapsToDevicePixels = true; ClipToBounds = true; }
 
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth, h = ActualHeight; if (w < 20 || h < 20) return;
-            var grid = GridBrush ?? Pal.B("#3A3248"); var text = TextBrush ?? Pal.B("#8F88A0");
+            var grid = GridBrush ?? Pal.B("#2E2639"); var text = TextBrush ?? Pal.B("#8F88A0");
+            // v1.1: quieter grid lines (the lighter surface colour)
             double dip = 1; try { dip = VisualTreeHelper.GetDpi(this).PixelsPerDip; } catch { }
-            double top = 6, bottom = h - (LeftLabel != null ? 18 : 4), left = 0, right = w - 46;
+            double top = Spark ? 2 : 6, bottom = Spark ? h - 1 : h - (LeftLabel != null ? 18 : 4), left = 0, right = Spark ? w : w - 46;
             var all = Series.Where(s => s.Values != null).SelectMany(s => s.Values).Where(v => !double.IsNaN(v) && !double.IsInfinity(v)).ToList();
             double max = Math.Max(MinMax, all.Count == 0 ? MinMax : all.Max());
             foreach (var l in Lines) if (!double.IsNaN(l.Value)) max = Math.Max(max, l.Value);
-            max = Nice(max * 1.1);
+            max = Spark ? max * 1.1 : Nice(max * 1.1);
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
             Func<double, double> Y = v => bottom - (bottom - top) * Math.Max(0, Math.Min(1, v / max));
             Func<int, double> X = i => left + (right - left) * (Points <= 1 ? 1 : (double)i / (Points - 1));
             // bands
-            foreach (var b in Bands) dc.DrawRectangle(BandBrush ?? Pal.Tint(40, "#B08CFF"), null, new Rect(X(b.Item1), top, Math.Max(1, X(b.Item2) - X(b.Item1)), bottom - top));
+            foreach (var b in Bands) dc.DrawRectangle(BandBrush ?? Pal.Tint(34, "#8F88A0"), null, new Rect(X(b.Item1), top, Math.Max(1, X(b.Item2) - X(b.Item1)), bottom - top));
             // grid + labels on the right
             var pen = new Pen(grid, 1); pen.Freeze();
-            int steps = h < 90 ? 1 : 3;
+            int steps = Spark ? -1 : h < 90 ? 1 : 3;
             for (int g = 0; g <= steps; g++)
             {
                 double v = max * g / steps, y = Math.Round(Y(v)) + 0.5;
@@ -51,7 +53,7 @@ namespace HallowNet
                 var ft = new FormattedText(Format(v), CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 10.5, text, dip);
                 dc.DrawText(ft, new Point(right + 6, Math.Max(0, y - ft.Height / 2)));
             }
-            if (LeftLabel != null)
+            if (LeftLabel != null && !Spark)
             {
                 var ftl = new FormattedText(LeftLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 10.5, text, dip);
                 dc.DrawText(ftl, new Point(left, bottom + 3));

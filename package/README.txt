@@ -1,9 +1,14 @@
-HALLOW NET 1.0 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.1 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.1
+- A cleaner, calmer look matching Hallow Hub: page tabs along the top, Diagnose now, More (...) and Settings on the right,
+  four tiles on the Overview (download, upload, ping, packet loss) with small graphs, a slim status bar at the bottom with the
+  check's progress and the live numbers, quieter buttons and cards, and the same look in light and dark.
 
 WHAT IT SHOWS
 - Overview: live download / upload for the adapter facing the internet and every other adapter; Wi-Fi signal, band, channel and

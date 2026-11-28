@@ -23,14 +23,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Net")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("What your connection is really doing: speeds, apps, ping, and whether it's your Wi-Fi, your internet or the game")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace HallowNet
 {
     public static class Program
     {
-        public const string Version = "1.0.1";
+        public const string Version = "1.1";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -355,10 +355,11 @@ namespace HallowNet
             }) { IsBackground = true }.Start();
         }
         public bool HasUpdate { get { return pending != null; } }
+        public const string UpdateQuestion = "It downloads from GitHub, checks the file, and reopens by itself. Your settings and history are kept.";
         public void InstallUpdate(Window owner)
         {
             if (pending == null) return;
-            if (MessageBox.Show(owner, "Install Hallow Net v" + pending.Version.ToString(2) + " now?\n\nIt downloads from GitHub, checks the file, and reopens by itself. Your settings and history are kept.", "Update Hallow Net", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            if (!Dialog.Ask(owner, "Install Hallow Net v" + pending.Version.ToString(2) + " now?", UpdateQuestion, "Update now", "Not now")) return;
             var r = pending; UpdateText = "Updating...";
             E.Helper.Stop(); E.History.Flush(); E.History.Save(Paths.HistoryFile);
             new Thread(() => { var err = Updater.Install(r); ui.BeginInvoke(new Action(() => { UpdateText = err ?? "Installing - Hallow Net reopens by itself."; if (Main != null) Main.Refresh(); })); }) { IsBackground = true }.Start();

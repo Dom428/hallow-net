@@ -1,4 +1,5 @@
-// Hallow Net - "--snap <folder>": every page drawn to PNGs in dark and light, from made-up data only: FakeNet's invented adapters and
+// Hallow Net - "--snap <folder>": every page drawn to PNGs in <folder>\dark and <folder>\light (v1.1: plus the narrowest window, a check
+// in progress, the update question and the small notice), from made-up data only: FakeNet's invented adapters and
 // apps, FakePinger's scripted replies, a made-up helper stream, 24 invented hours of history. Nothing is pinged, saved or started.
 using System;
 using System.Collections.Generic;
@@ -19,25 +20,37 @@ namespace HallowNet
             foreach (var light in new[] { false, true })
             {
                 Look.IsLight = light; Accent.Hex = Accent.Own; Program.LoadTheme(app);
-                var look = light ? "light" : "dark";
+                var look = light ? "light" : "dark"; var into = Path.Combine(dir, look);
                 var c = Seeded();
                 var mw = new MainWindow(c);
-                Action<string, string> shot = (page, name) => { mw.Go(page); Snap.Save(mw, Path.Combine(dir, name + "-" + look + ".png"), 1100, 0); };
-                shot("overview", "overview");
-                shot("apps", "apps");
+                Action<string, string> shot = (page, name) => { mw.Go(page); Snap.Save(mw, Path.Combine(into, name + ".png"), 1100, 0); };
+                Action<string, string> narrow = (page, name) => { mw.Go(page); Snap.Save(mw, Path.Combine(into, name + "-narrow.png"), mw.MinWidth, 0); };
+                Action<string, string> window = (page, name) => { mw.Go(page); Snap.Save(mw, Path.Combine(into, name + "-window.png"), 1100, 800); };
+                shot("overview", "overview"); narrow("overview", "overview"); window("overview", "overview");
+                shot("apps", "apps"); narrow("apps", "apps");
                 mw.AppSort = AppSorts.Down; shot("apps", "apps-by-download"); mw.AppSort = AppSorts.Connections;
                 mw.AppDetail = "valorant-win64-shipping";
                 mw.SetNames(new Dictionary<string, string> { { "203.0.113.50", "match-eu-7.game.example" }, { "198.51.100.77", "login.game.example" } });
                 shot("apps", "apps-detail"); mw.AppDetail = null;
-                shot("ping", "ping");
+                shot("ping", "ping"); narrow("ping", "ping");
                 foreach (var kind in new[] { "good", "wifi", "isp", "internet", "game", "vpn" })
                 {
                     var d = Verdict(kind); c.E.Diag = d; c.E.LastVerdict = d.Result;
                     shot("diagnose", "diagnose-" + kind);
+                    if (kind == "isp") narrow("diagnose", "diagnose-isp");
                 }
-                shot("timeline", "timeline");
-                shot("history", "history");
-                shot("settings", "settings");
+                var keep = c.E.Diag;
+                c.E.Diag = new DiagnosisRun { Progress = 45, Step = "Pinging your router, your ISP and the game side by side" };
+                window("diagnose", "diagnose-running");
+                c.E.Diag = keep;
+                shot("timeline", "timeline"); narrow("timeline", "timeline");
+                shot("history", "history"); narrow("history", "history");
+                shot("settings", "settings"); narrow("settings", "settings");
+                // the dialogs: the update question and the small notice (drawn, never shown)
+                var ask = Dialog.Build("Install Hallow Net v1.2 now?", Controller.UpdateQuestion, "Update now", "Not now");
+                Snap.Save(ask, Path.Combine(into, "dialog-update.png"), ask.Width, 0); ask.Close();
+                var note = new Notice(); note.SetMessage("heart-pulse", "Ping spike: 210 ms to VALORANT's server (usually 33 ms).");
+                Snap.Save(note, Path.Combine(into, "notice.png"), 440, 0); note.Close();
                 c.E.Helper.State = HelperStates.Off; c.S.Helper = HelperModes.Off; c.E.Helper.Last = null;
                 c.E.RefreshApps();
                 shot("apps", "apps-no-helper");

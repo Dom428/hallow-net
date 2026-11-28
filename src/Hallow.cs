@@ -86,7 +86,7 @@ namespace HallowNet
             { "#2A2333", Look.LPanel2 }, { "#2E2639", Look.LPanel2 }, { "#3A3248", Look.LBorder }, { "#55496A", "#B4A8CC" }, { "#58566A", "#A39CB2" },
             { "#5A5268", "#A39CB2" }, { "#CDCAD6", "#FFFFFF" }, { "#6ED28C", Look.LGreen }, { "#ECE8F4", Look.LText }, { "#8F88A0", Look.LMuted },
             { "#A98BE0", Look.LLilac }, { "#C8414B", "#F6D5D8" }, { "#E05A64", Look.LRed }, { "#E0424C", Look.LRed }, { "#E0A030", Look.LAmber }, { "#FFB060", Look.LAmberText },
-            { "#6EB6FF", "#1F6FC5" }, { "#F2A65A", "#B5651D" }, { "#B08CFF", "#6A4BC4" }, { "#4FD1C5", "#137F75" }, { "#2B2436", "#E4DEEE" },
+            { "#6EB6FF", "#1F6FC5" }, { "#F2A65A", "#B5651D" }, { "#B08CFF", "#6A4BC4" }, { "#4FD1C5", "#137F75" }, { "#2B2436", "#E4DEEE" }, { "#CFC8DC", "#3D3649" },
         };
         public static SolidColorBrush B(string hex) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(Look.Pick(hex, Map))); }
         public static Color C(string hex) { return (Color)ColorConverter.ConvertFromString(Look.Pick(hex, Map)); }
@@ -188,7 +188,7 @@ namespace HallowNet
             var ic = Icons.Make(icon ?? "check", 15, Accent.Brush); ic.Margin = new Thickness(0, 0, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top;
             var oldParent = text.Parent as Panel; if (oldParent != null) oldParent.Children.Remove(text);   // 1.0.1: the reused text must leave the previous notice first (the 2nd notice crashed Hallow Capture)
             sp.Children.Add(ic); sp.Children.Add(text); text.Text = msg; text.Foreground = Pal.B("#ECE8F4");
-            Content = new Border { Background = Pal.Tint(240, "#1C1724"), BorderBrush = Accent.Brush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 10, 16, 10), Child = sp };
+            Content = new Border { Background = Pal.Tint(245, "#211B2A"), BorderBrush = Pal.B("#3A3248"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 11, 16, 11), Child = sp };   // v1.1: calm - no accent frame
         }
     }
 
@@ -198,10 +198,14 @@ namespace HallowNet
         public static Style St(string key) { return (Style)Application.Current.FindResource(key); }
         public static TextBlock Heading(string text) { return new TextBlock { Text = text, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6), Foreground = Res("Text") }; }
         public static TextBlock Small(string text) { return new TextBlock { Text = text, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 2, 0, 0) }; }
-        public static TextBlock Label(string text) { return new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Pal.B("#A98BE0"), Margin = new Thickness(0, 0, 0, 8) }; }
+        // v1.1: section labels - small, upper case, semibold, muted (the accent is kept for the one main action)
+        public static TextBlock Label(string text) { return new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("Muted"), Margin = new Thickness(0, 0, 0, 10) }; }
         public static Button Btn(string label, string tip, Action click) { var b = new Button { Content = label, Style = St("Btn"), ToolTip = tip }; if (click != null) b.Click += (s, e) => click(); return b; }
+        // v1.1: a quiet secondary action (no fill or line until the mouse is over it)
+        public static Button Ghost(string label, string tip, Action click) { var b = Btn(label, tip, click); b.Style = St("Ghost"); return b; }
         public static Button IconBtn(string label, string tip, Action click) { var b = Btn(label, tip ?? label, click); b.Tag = "icon"; b.Padding = new Thickness(9, 7, 9, 7); return b; }
-        public static Border Card(UIElement child) { return new Border { Background = Res("Panel"), BorderBrush = Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(18, 14, 18, 16), Margin = new Thickness(0, 0, 0, 12), Child = child }; }
+        // v1.1: cards are a slightly lighter surface - no border, 10 px corners
+        public static Border Card(UIElement child) { return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(10), Padding = new Thickness(20, 16, 20, 18), Margin = new Thickness(0, 0, 0, 12), Child = child }; }
         public static CheckBox Switch(string text, bool on, Action<bool> changed)
         {
             var c = new CheckBox { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, IsChecked = on, Style = St("Switch"), Margin = new Thickness(0, 4, 0, 4) };
@@ -214,6 +218,33 @@ namespace HallowNet
             w.Background = Res("Bg"); w.Foreground = Res("Text"); w.FontFamily = new FontFamily("Segoe UI"); w.FontSize = 12.5;
             try { w.Icon = Program.AppIcon(); } catch { }
             Look.Track(w);
+        }
+    }
+
+    // v1.1: a small question in the Hallow look (light / dark) instead of Windows' grey message box - one accent button, a quiet "no"
+    public static class Dialog
+    {
+        public static Window Build(string title, string text, string yes, string no)
+        {
+            var w = new Window { Title = title, SizeToContent = SizeToContent.Height, Width = 440, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+            Ui.Prepare(w);
+            var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 18) };
+            sp.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap });
+            sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Res("Muted"), FontSize = 12.5, LineHeight = 18 });
+            var bt = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
+            var n = new Button { Content = no, Style = Ui.St("Ghost"), Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
+            var y = new Button { Content = yes, Style = Ui.St("Accent"), Padding = new Thickness(16, 7, 16, 7), IsDefault = true };
+            n.Click += (s, e) => { if (w.IsVisible) w.DialogResult = false; };
+            y.Click += (s, e) => { if (w.IsVisible) w.DialogResult = true; };
+            bt.Children.Add(n); bt.Children.Add(y); sp.Children.Add(bt);
+            w.Content = sp;
+            return w;
+        }
+        public static bool Ask(Window owner, string title, string text, string yes, string no)
+        {
+            var w = Build(title, text, yes, no);
+            try { if (owner != null && owner.IsVisible) w.Owner = owner; else w.WindowStartupLocation = WindowStartupLocation.CenterScreen; } catch { }
+            return w.ShowDialog() == true;
         }
     }
 }

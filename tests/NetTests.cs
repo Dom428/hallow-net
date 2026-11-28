@@ -592,6 +592,7 @@ namespace HallowNet.Tests
                 mw.Go("overview");
                 var c2 = (UIElement)mw.Content; mw.Content = null; var h2 = new System.Windows.Controls.Border { Width = 1100, Child = c2 }; h2.Measure(new Size(1100, double.PositiveInfinity)); h2.Arrange(new Rect(h2.DesiredSize));
                 var ov = Texts(h2);
+                Ok(new[] { "OVERVIEW", "APPS", "PING", "DIAGNOSE", "TIMELINE", "HISTORY" }.All(x => ov.Contains(x)) && ov.Contains("DOWNLOAD") && ov.Contains("PACKET LOSS") && ov.Any(x => x.StartsWith("Down ")), "v1.1: text tabs on top, the dashboard tiles and the status bar (" + (light ? "light" : "dark") + ")");
                 Ok(!ov.Any(x => x.Contains("Made-up network")) && ov.Any(x => x.StartsWith("Wi-Fi - signal 78%")), "overview: 'Wi-Fi' + signal, the network name hidden by default");
                 mw.Content = h2.Child; h2.Child = null;
                 c.S.ShowNetworkName = true; c.E.Wifi = c.E.Net.Wifi(c.E.Physical, true); mw.Go("overview");

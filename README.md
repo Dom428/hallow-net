@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.1 - a cleaner, calmer look matching Hallow Hub:** text tabs along the top (Overview, Apps, Ping, Diagnose, Timeline, History) with the accent underline, and Diagnose now, a **More** menu (...) and Settings on the right. The Overview starts with four **tiles** - download, upload, ping and packet loss, each with a small 2-minute graph - above the live graph. Cards are a slightly lighter surface with no borders, section labels are small and muted, sort orders and modes are quiet pills, secondary actions are quiet buttons, app rows light up under the mouse, ping is drawn in its own colour so the accent stays for the one main action (Run the check, Update now), the open tab and progress. A slim **status bar** at the bottom shows a running check's progress, the last answer, the helper and the live numbers. Slim scroll bars, the update question in the Hallow look instead of Windows' grey box, a calmer notice, and everything works down to the 900 px minimum width in light and dark.
+
 ## Features
 
 1. **Overview** - live download / upload graph (5 minutes) for the adapter that faces the internet, and a small graph for every adapter
@@ -181,8 +183,8 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 178 checks, ~45 s
-HallowNet.exe --snap snaps        # dark + light PNGs of every page from made-up data (16 per look)
+tests\NetTests.exe   # 180 checks, ~45 s
+HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
 ```

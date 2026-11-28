@@ -7,7 +7,7 @@ $fa = ('wifi network-wired globe chart-line chart-column stopwatch gamepad bell 
     'magnifying-glass check xmark circle-info triangle-exclamation download upload power-off arrows-rotate folder-open circle-half-stroke spinner ' +
     'house user-shield list server signal bolt lock play pause eye eye-slash plus trash-can copy floppy-disk rotate-left circle-question ' +
     'window-maximize desktop microchip layer-group filter sort chevron-right location-dot tower-broadcast ban rocket link gauge-high crosshairs ' +
-    'heart-pulse wave-square circle-check circle-xmark hourglass-half flag-checkered key stethoscope') -split ' '
+    'heart-pulse wave-square circle-check circle-xmark hourglass-half flag-checkered key stethoscope ellipsis') -split ' '
 if (-not $From) { $From = Get-ChildItem (Join-Path $PSScriptRoot '..\..') -Directory -Filter 'Hallow*' | Where-Object { $_.Name -ne 'HallowNet' } | ForEach-Object { Join-Path $_.FullName 'src\Icons.g.cs' } | Where-Object { Test-Path $_ } }
 $have = @{}
 foreach ($f in $From) {
