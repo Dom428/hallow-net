@@ -92,7 +92,7 @@ namespace HallowNet
             try { Wifi = ph != null && ph.Kind == Kinds.WiFi ? Net.Wifi(ph, S.ShowNetworkName) : null; } catch { Wifi = null; }
             try { Vpn = VpnSource() ?? new VpnState(); } catch { }
             try { Torrents = TorrentsSource() ?? new TorrentsState(); } catch { }
-            if (Vpn.Connected != vpnWas) { Alerts.Raise(EventKinds.Vpn, Vpn.Connected ? "Hallow VPN connected" + (Vpn.Protocol != null ? " (" + Vpn.Protocol + ")" : "") + "." : "Hallow VPN disconnected.", false, Gaming); vpnWas = Vpn.Connected; }
+            if (Vpn.Connected != vpnWas) { Alerts.Raise(EventKinds.Vpn, Vpn.Connected ? "Hallow VPN connected" + (Vpn.Tunnel != null ? " (" + Vpn.Tunnel + ")" : "") + "." : "Hallow VPN disconnected.", false, Gaming); vpnWas = Vpn.Connected; }
             try { Games.Poll(); } catch { }
             GameKey = Games.Current; GameName = Games.CurrentName;
             try { FullScreen = FullScreenNow(); } catch { FullScreen = false; }

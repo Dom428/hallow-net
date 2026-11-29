@@ -305,14 +305,14 @@ namespace HallowNet
             var live = new StackPanel();
             var lh = new DockPanel();
             var lg = Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush)); lg.Margin = new Thickness(0, 0, 0, 0); lg.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(lg, Dock.Right); lh.Children.Add(lg);
-            lh.Children.Add(Ui.Label(act == null ? "NO CONNECTION" : "LIVE - " + act.KindWord.ToUpperInvariant() + (act.Name != act.KindWord ? " (" + act.Name + ")" : "") + " - LAST 5 MINUTES"));
+            lh.Children.Add(Ui.Label(act == null ? "NO CONNECTION" : "LIVE - " + act.KindWord.ToUpperInvariant() + (act.Shown != act.KindWord ? " (" + act.Shown + ")" : "") + " - LAST 5 MINUTES"));
             live.Children.Add(lh);
             live.Children.Add(SpeedGraph(E.Rates.ActiveDown, E.Rates.ActiveUp, 170));
             sp.Children.Add(Ui.Card(live));
 
             var con = new StackPanel(); con.Children.Add(Ui.Label("CONNECTION"));
             if (act == null) con.Children.Add(Row("Facing the internet", "nothing - no adapter has a route to the internet", "ban"));
-            else con.Children.Add(Row("Facing the internet", (act.Name != act.KindWord ? act.Name + " - " : "") + act.KindWord + (act.SpeedBps > 0 && act.Kind != Kinds.Vpn ? ", " + Mbps(act.SpeedBps) + " link" : ""), act.Kind == Kinds.WiFi ? "wifi" : act.Kind == Kinds.Vpn ? "shield-halved" : "network-wired"));
+            else con.Children.Add(Row("Facing the internet", (act.Shown != act.KindWord ? act.Shown + " - " : "") + act.KindWord + (act.SpeedBps > 0 && act.Kind != Kinds.Vpn ? ", " + Mbps(act.SpeedBps) + " link" : ""), act.Kind == Kinds.WiFi ? "wifi" : act.Kind == Kinds.Vpn ? "shield-halved" : "network-wired"));
             if (act != null && act.Kind == Kinds.Vpn && ph != null && ph != act) con.Children.Add(Row("Underneath", ph.Name + " (" + ph.KindWord + ")", ph.Kind == Kinds.WiFi ? "wifi" : "network-wired"));
             var w = E.Wifi;
             if (ph != null && ph.Kind == Kinds.WiFi)
@@ -332,7 +332,7 @@ namespace HallowNet
             foreach (var eth in E.AdapterList.Where(a => a.Kind == Kinds.Ethernet && a.Up))
                 con.Children.Add(Row("Ethernet", eth.Name + " - " + Mbps(eth.SpeedBps) + " link", "network-wired"));
             var v = E.Vpn;
-            con.Children.Add(Row("Hallow VPN", !v.Running ? "not running" : v.Connected ? "connected" + (v.Protocol != null ? " - " + v.Protocol : "") + (v.Server != null ? " - " + v.Server : "") : v.Connecting ? "connecting..." : "not connected", "shield-halved"));
+            con.Children.Add(Row("Hallow VPN", !v.Running ? "not running" : v.Connected ? "connected" + (v.Tunnel != null ? " - " + v.Tunnel : "") + (v.Server != null ? " - " + v.Server : "") : v.Connecting ? "connecting..." : "not connected", "shield-halved"));
             var t = E.Torrents;
             con.Children.Add(Row("Hallow Torrents", !t.Running ? "not running" : Engine.Speed(t.DownKBps) + " down, " + Engine.Speed(t.UpKBps) + " up" + (t.Active > 0 ? " (" + t.Active + " active)" : ""), "download"));
             if (E.Gaming) con.Children.Add(Row("Gaming", E.GameName != null ? E.GameName + " is running - alerts wait until it ends" : "a full-screen app is in front - alerts wait", "gamepad"));
@@ -346,7 +346,7 @@ namespace HallowNet
                 var g = new Grid { Margin = new Thickness(0, 4, 0, 6) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) }); g.ColumnDefinitions.Add(new ColumnDefinition());
                 var info = new StackPanel();
-                info.Children.Add(Icons.WithText(r.Info.Kind == Kinds.WiFi ? "wifi" : r.Info.Kind == Kinds.Vpn ? "shield-halved" : "network-wired", r.Info.Name + (act != null && r.Info.Id == act.Id ? "  (internet)" : ""), 13, Ui.Res("Muted")));
+                info.Children.Add(Icons.WithText(r.Info.Kind == Kinds.WiFi ? "wifi" : r.Info.Kind == Kinds.Vpn ? "shield-halved" : "network-wired", r.Info.Shown + (act != null && r.Info.Id == act.Id ? "  (internet)" : ""), 13, Ui.Res("Muted")));
                 info.Children.Add(Ui.Small(!r.Info.Up ? "not connected" : Engine.Speed(Last(r.Down)) + " down · " + Engine.Speed(Last(r.Up)) + " up"));
                 info.Children.Add(Ui.Small("This session: " + Engine.Bytes(r.TotalDownBytes) + " down, " + Engine.Bytes(r.TotalUpBytes) + " up"));
                 g.Children.Add(info);
@@ -735,7 +735,7 @@ namespace HallowNet
             var box = new TextBox { Text = c.S.PublicTarget, Width = 170, Style = Ui.St("Field"), IsEnabled = c.S.PublicOn, ToolTip = "An IP address (IPv4 or IPv6). No names - nothing is looked up." };
             var saveT = Ui.Btn("Save", "Use this address", () => { IPAddress ip; if (IPAddress.TryParse(box.Text.Trim(), out ip)) { c.S.PublicTarget = ip.ToString(); c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); } else box.Text = c.S.PublicTarget; });
             saveT.Margin = new Thickness(8, 0, 0, 0);
-            var def = Ui.Ghost("Use 1.1.1.1", "Cloudflare's public resolver (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
+            var def = Ui.Ghost("Use 1.1.1.1", "A fast public DNS server (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(box); row.Children.Add(saveT); row.Children.Add(def); pt.Children.Add(row);
             pt.Children.Add(Ui.Switch("Ping the game's server while a game runs", c.S.PingGame, on => { c.S.PingGame = on; c.S.Save(); E.UpdateTargets(); }));
             pt.Children.Add(Ui.Small("How the game's server is found: with the helper on, the address the game sends the most UDP traffic to (that's the match). Without it, the game's TCP connections - which can be a login or matchmaking server - or an address you pick in Apps > the game > Ping this."));
@@ -803,8 +803,17 @@ namespace HallowNet
             var cu = Ui.Btn("Check for updates", null, () => c.CheckForUpdate(true)); cu.Margin = new Thickness(0, 0, 8, 0); ub.Children.Add(cu);
             ub.Children.Add(Ui.Ghost("Crash reports", "Saved on this PC only", () => c.OpenFolder(Crash.Dir)));
             ab.Children.Add(ub);
+            // 1.1.1: the one place that names what Hallow Net works with - everyday screens use Hallow's own words
+            ab.Children.Add(new TextBlock { Text = "What powers it", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) });
+            foreach (var line in AboutLines) ab.Children.Add(Ui.Small("• " + line));
             ab.Children.Add(Ui.Small("Icons: Font Awesome Free (CC BY 4.0)."));
             sp.Children.Add(Ui.Card(ab));
         }
+        public static readonly string[] AboutLines = {
+            "Measurements: Windows' own network counters, ping (ICMP) and, with the helper on, Windows' event tracing (ETW) for per-app traffic",
+            "Public ping target: 1.1.1.1 by default - Cloudflare's public DNS resolver (change it or switch it off above)",
+            "Hallow VPN: NordVPN's network; the fast tunnel is NordLynx (WireGuard), the compatible tunnel IKEv2 - read from Hallow VPN's status file only",
+            "VPN detection: adapters named after WireGuard, OpenVPN, NordLynx, Tailscale, ZeroTier and similar count as a VPN",
+            "Updates: GitHub releases" };
     }
 }

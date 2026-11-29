@@ -115,7 +115,7 @@ namespace HallowNet
             // the timeline
             e.Alerts.Clear();
             Action<int, string, string, bool> ev2 = (minsAgo, kind, text, game) => e.Alerts.Timeline.Add(new TimelineEvent { T = When.AddMinutes(-minsAgo), Kind = kind, Text = text, DuringGame = game });
-            ev2(700, EventKinds.Vpn, "Hallow VPN connected (NordLynx).", false);
+            ev2(700, EventKinds.Vpn, "Hallow VPN connected (fast tunnel).", false);
             ev2(690, EventKinds.Vpn, "Hallow VPN disconnected.", false);
             ev2(680, EventKinds.Game, "VALORANT started.", true);
             ev2(655, EventKinds.Spike, "Ping spike: 188 ms to VALORANT's server (usually 33 ms).", true);

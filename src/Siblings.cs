@@ -10,7 +10,20 @@ using System.Web.Script.Serialization;
 
 namespace HallowNet
 {
-    public class VpnState { public bool Running, Connected, Connecting; public string Protocol, Server; }
+    public class VpnState
+    {
+        public bool Running, Connected, Connecting; public string Protocol, Server;
+        // 1.1.1: the protocol in Hallow's own words for screens and the timeline (status.json's "protocol" itself is unchanged)
+        public string Tunnel { get { return TunnelWord(Protocol); } }
+        public static string TunnelWord(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return null;
+            var l = p.ToLowerInvariant();
+            if (l.Contains("nordlynx") || l.Contains("wireguard")) return "fast tunnel";
+            if (l.Contains("ikev2") || l.Contains("openvpn")) return "compatible tunnel";
+            return "secure tunnel";
+        }
+    }
     public class TorrentsState { public bool Running; public double DownKBps, UpKBps; public int Active; }
 
     public static class Siblings

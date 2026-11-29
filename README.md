@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.1.1:** Cleaner wording: Hallow's own names on everyday screens; the parts that power it are listed under Settings > About
+
 **What's new in 1.1 - a cleaner, calmer look matching Hallow Hub:** text tabs along the top (Overview, Apps, Ping, Diagnose, Timeline, History) with the accent underline, and Diagnose now, a **More** menu (...) and Settings on the right. The Overview starts with four **tiles** - download, upload, ping and packet loss, each with a small 2-minute graph - above the live graph. Cards are a slightly lighter surface with no borders, section labels are small and muted, sort orders and modes are quiet pills, secondary actions are quiet buttons, app rows light up under the mouse, ping is drawn in its own colour so the accent stays for the one main action (Run the check, Update now), the open tab and progress. A slim **status bar** at the bottom shows a running check's progress, the last answer, the helper and the live numbers. Slim scroll bars, the update question in the Hallow look instead of Windows' grey box, a calmer notice, and everything works down to the 900 px minimum width in light and dark.
 
 ## Features

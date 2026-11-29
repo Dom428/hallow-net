@@ -26,6 +26,7 @@ namespace HallowNet
         public int Index;                 // IPv4 interface index (0 = none)
         public string Name, Description, Kind = Kinds.Other;
         public bool Up, HallowVpn;
+        public string Shown { get { return HallowVpn ? "Hallow VPN" : Name; } }   // 1.1.1: Hallow VPN's adapters by Hallow's name on screen
         public long SpeedBps;
         public ulong InOctets, OutOctets;
         public bool HasCounters;

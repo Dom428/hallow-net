@@ -1,9 +1,12 @@
-HALLOW NET 1.1 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.1.1 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.1.1
+- Cleaner wording: Hallow's own names on everyday screens; the parts that power it are listed under Settings > About
 
 WHAT'S NEW IN 1.1
 - A cleaner, calmer look matching Hallow Hub: page tabs along the top, Diagnose now, More (...) and Settings on the right,
