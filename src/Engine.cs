@@ -20,6 +20,7 @@ namespace HallowNet
         public readonly HelperHost Helper = new HelperHost();
         public readonly AlertCenter Alerts = new AlertCenter();
         public readonly HistoryBook History = new HistoryBook();
+        public readonly GameHistoryBook GameBook = new GameHistoryBook();   // 1.2: ping history per game
         public Func<DateTime> Now = () => DateTime.Now;
         public Func<bool> FullScreenNow = () => GameWatcher.FullscreenOn;
         public Func<VpnState> VpnSource = Siblings.Vpn; public Func<TorrentsState> TorrentsSource = Siblings.Torrents;
@@ -41,6 +42,7 @@ namespace HallowNet
         readonly Dictionary<int, Tuple<string, string>> names = new Dictionary<int, Tuple<string, string>>();
         readonly List<Tuple<DateTime, List<FlowBytes>>> recentFlows = new List<Tuple<DateTime, List<FlowBytes>>>();
         readonly List<double> mainSamples = new List<double>();
+        readonly List<PingSample> gameSamples = new List<PingSample>(), publicSamples = new List<PingSample>();
         bool wasGaming, inLoss, offline; DateTime? lastSpikeSeen; DateTime lastSpikeEvent = DateTime.MinValue; int bigRun, offRun; string lastGameName;
         readonly Dictionary<string, int> appBigRun = new Dictionary<string, int>(); readonly HashSet<string> bigRaised = new HashSet<string>(); DateTime lastAdapterBig = DateTime.MinValue;
         bool vpnWas; int lastEvents;
@@ -50,7 +52,12 @@ namespace HallowNet
             S = s; Net = net; Pinger = pinger;
             Games = new GameWatcher(procs);
             Pings = new PingBook(pinger) { Now = () => Now(), SpikeMs = s.SpikeMs };
-            Pings.Sampled += (series, sample) => { if (series.Key == MainKey) lock (mainSamples) mainSamples.Add(sample.Ms); };
+            Pings.Sampled += (series, sample) =>
+            {
+                if (series.Key == MainKey) lock (mainSamples) mainSamples.Add(sample.Ms);
+                if (series.Key == TargetKeys.Game) lock (gameSamples) gameSamples.Add(sample);
+                else if (series.Key == TargetKeys.Public) lock (gameSamples) publicSamples.Add(sample);
+            };
             Helper.Frame += f => { lock (recentFlows) { recentFlows.Add(Tuple.Create(Now(), f.Flows)); recentFlows.RemoveAll(x => (Now() - x.Item1).TotalSeconds > 10); } };
             Helper.Now = () => Now();
             Alerts.Now = () => Now(); Alerts.Mode = () => S.Alerts;
@@ -83,6 +90,20 @@ namespace HallowNet
             var utc = now.ToUniversalTime(); double d = Rates.ActiveDown.Last, u = Rates.ActiveUp.Last;
             if (ps.Count == 0) History.AddSecond(utc, null, d, u, Gaming);
             else for (int i = 0; i < ps.Count; i++) History.AddSecond(utc, ps[i], i == 0 ? d : double.NaN, i == 0 ? u : double.NaN, Gaming);
+            RecordGame(utc);
+        }
+
+        // 1.2: the running game's session gets this second's pings to its server - or, when no server was found or it ignores ping,
+        // to the public target (the session remembers which). Nothing is recorded when "Keep a ping history per game" is off.
+        void RecordGame(DateTime utc)
+        {
+            List<PingSample> gs, pub;
+            lock (gameSamples) { gs = gameSamples.ToList(); pub = publicSamples.ToList(); gameSamples.Clear(); publicSamples.Clear(); }
+            var key = GameKey;
+            if (key == null || !S.KeepGameHistory) { GameBook.End(utc); return; }
+            var g = Pings.Get(TargetKeys.Game);
+            bool server = g != null && !g.NoReply && S.CustomTarget == null;
+            GameBook.Second(utc, key, GameName, server ? SessionTargets.Server : SessionTargets.Public, server ? gs : pub);
         }
 
         // every 5 seconds: Wi-Fi details, Hallow VPN / Torrents, the game

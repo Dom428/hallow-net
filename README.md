@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.2:** **Ping history per game** (History > Per game): every time you play, the ping to the game's server is kept as a session - average, p95, jitter, loss, spikes and the worst reply - and each game shows its averages, a p95-per-session graph, its **worst times** (the worst hours of the day and the worst minutes) and every session; switch it off in Settings > Privacy, clear it (asks first, undo until Hallow Net closes). **Upload limits per app** (Apps > an app > Limit uploads): a Windows QoS policy for that one program, explained first, added only through Windows' own permission prompt, ending by itself when Windows restarts and removable any time in Settings - uploads only, because Windows can't slow down downloads without a driver. **Share a connection report** (More, or under a check's result): a plain-text summary you read first and then save or copy - no IP addresses, Wi-Fi names, user or PC names. Update notices now show patch versions in full (v1.4.1).
+
 **What's new in 1.1.1:** Cleaner wording: Hallow's own names on everyday screens; the parts that power it are listed under Settings > About
 
 **What's new in 1.1 - a cleaner, calmer look matching Hallow Hub:** text tabs along the top (Overview, Apps, Ping, Diagnose, Timeline, History) with the accent underline, and Diagnose now, a **More** menu (...) and Settings on the right. The Overview starts with four **tiles** - download, upload, ping and packet loss, each with a small 2-minute graph - above the live graph. Cards are a slightly lighter surface with no borders, section labels are small and muted, sort orders and modes are quiet pills, secondary actions are quiet buttons, app rows light up under the mouse, ping is drawn in its own colour so the accent stays for the one main action (Run the check, Update now), the open tab and progress. A slim **status bar** at the bottom shows a running check's progress, the last answer, the helper and the live numbers. Slim scroll bars, the update question in the Hallow look instead of Windows' grey box, a calmer notice, and everything works down to the 900 px minimum width in light and dark.
@@ -44,6 +46,26 @@ you switch it on and say yes at Windows' prompt.
 6. **History** - the last 24 hours, one row a minute: ping p95 and loss to the main target, average down / up, and whether a game ran -
    in `%LOCALAPPDATA%\HallowNet\history.csv`, never sent anywhere. The Timeline (spikes, loss, downloads, network changes, checks) is kept
    24 hours in `timeline.csv` next to it.
+7. **Ping history per game** (1.2, History > Per game) - while a game runs, its server's pings (or, when no server is found or it
+   ignores ping, the public target's - the session says "public target") go into a session; when the game ends the session keeps its
+   average, p50, p95, jitter, loss, spikes, the worst reply and when it came, and the p95 of every minute. Per game: average ping
+   (every reply), typical p95 (the middle session), loss, the worst session, a p95-per-session graph, the **worst time of day** (the
+   worst stretch of hours, average p95 per hour) and the worst minutes, and every session. Sessions under 30 pings are dropped; a
+   long gap (sleep) starts a new one. In `%LOCALAPPDATA%\HallowNet\games.csv` (180 days, game names and numbers, no addresses).
+8. **Upload limits per app** (1.2) - Windows gives normal users no per-app bandwidth control, and Hallow Net installs no driver. The
+   one built-in way is a **Windows QoS policy**, which needs administrator rights, so it's an explicit action: Apps > an app > *Limit
+   uploads...* explains what happens (uploads only; admin prompt; how to undo; applies to every copy of that exe), shows the exact
+   command, and only then runs `New-NetQosPolicy -Name 'Hallow Net - <app>.exe' -AppPathNameMatchCondition '<app>.exe'
+   -ThrottleRateActionBitsPerSecond <n> -PolicyStore ActiveStore` in a hidden PowerShell started through UAC. **ActiveStore** policies
+   end when Windows restarts (nothing is left behind); Settings > Upload limits lists them with *Remove* / *Remove all* (also through
+   UAC). Windows' own processes (svchost, explorer, ...) can't be limited. Downloads can't be limited without a driver - Hallow Net says
+   so instead. *Not run on a real PC during development* (the safety rules forbid elevating): the scripts are checked in tests with a
+   fake runner; treat it as beta.
+9. **Share a connection report** (1.2, More > Share a connection report, or under a check's result; pipe `open report`) - a plain-text
+   summary (connection type, Wi-Fi quality, ping per target, the last check, the last 24 hours, ping per game, timeline counts) shown
+   in full before you *Save as a text file...* or *Copy to clipboard*. Written without addresses, Wi-Fi / access point names, user or
+   PC names or folders, and a last pass scrubs anything that looks like an IPv4 / IPv6 / MAC / e-mail address, a user folder, or your
+   user / PC / Wi-Fi name anyway. Nothing is sent anywhere.
 
 ## How it measures
 
@@ -119,7 +141,10 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ## Privacy
 
 - Everything Hallow Net measures stays on this PC. History and Timeline are in `%LOCALAPPDATA%\HallowNet` (local, never roams); history
-  is numbers per minute only - **no addresses, no names**. The Timeline has the words you see (it may name an app or game).
+  is numbers per minute only - **no addresses, no names**. The Timeline has the words you see (it may name an app or game). The
+  per-game history (`games.csv`) has game names and ping numbers, never an address; switch it off in Settings > Privacy.
+- Hallow Net never changes a network setting by itself. The one exception is an upload limit **you** add (a Windows QoS policy, through
+  Windows' permission prompt, gone after a restart or when you remove it).
 - **Packets Hallow Net sends itself:** ICMP echoes to your router, your DNS server, the public target (1.1.1.1 unless you change it or
   switch it off) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
   you click "Look up names"**; the daily update check on GitHub (asks before installing). Nothing else - no telemetry, no speed test server.
@@ -142,7 +167,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   |---|---|
   | `ping` | `ok {"app":"Net","version":"1.0","look":"dark"}` |
   | `status` | `ok <the same JSON as status.json>` |
-  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings]` | `ok` |
+  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings\|games\|report]` | `ok` (1.2: `games` = History > Per game, `report` = the connection report) |
   | `diagnose` | `ok {"started":true,"running":true,"seconds":20}` (`started` false if one is already running; the result shows in the window, status.json's `verdict` gets the word) |
   | `menu` / `invoke <id>` | Hub's tray menu: `open`, `diagnose`, `ping`, `settings` |
   | `quit` | `ok` (stops the helper, saves history, exits) |
@@ -185,8 +210,8 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 180 checks, ~45 s
-HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice
+tests\NetTests.exe   # 238 checks, ~50 s
+HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
 ```
@@ -201,7 +226,12 @@ far-but-steady server, no-ping server, VPN overhead, kill switch, offline) and f
 picking from fake tables (with and without helper flows), table / Wi-Fi byte layouts, the helper (Kernel-Network payload parsing, totals,
 protocol round trip, malformed input, argument checks, pipe ACL, end-to-end over a real pipe, wrong token, parent exit, UAC "no"), alert
 queueing during games and modes, history roll-up and 24 h pruning, Hallow VPN / Torrents status.json reading, the engine end-to-end on
-a fake clock, pipe / status contents (no IPs, SSIDs or app names), and every page drawing in light and dark.
+a fake clock, pipe / status contents (no IPs, SSIDs or app names), and every page drawing in light and dark. 1.2 adds: game sessions
+(stats, minute p95s, the public stand-in replaced by the server, short sessions dropped, sleep gaps, game switches, summaries, worst
+minutes / hours, games.csv round trip and pruning, clear + undo, switched off), upload limits (exe checks, refused names and Windows
+processes, the exact add / remove scripts, a fake runner for yes / no / failure / remove all, forgotten after a restart, --snap never
+runs anything, old and broken settings files), the report scrubber and a report from made-up data, the new screens, and update
+version text (1.4 / 1.4.1 / 1.4.0).
 
 ## Honest limits
 

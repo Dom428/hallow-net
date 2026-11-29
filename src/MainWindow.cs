@@ -1,6 +1,7 @@
 // Hallow Net - the window: Overview (speeds, the adapter facing the internet, Wi-Fi / Ethernet details, Hallow VPN and Hallow
 // Torrents), Apps (who's online, per-app speeds with the helper, an app's remote ends), Ping (router, DNS, public target, the game's
-// server: p50 / p95 / jitter / loss / spikes), Diagnose (the 20-second check), Timeline (alerts), History (24 hours) and Settings.
+// server: p50 / p95 / jitter / loss / spikes), Diagnose (the 20-second check), Timeline (alerts), History (24 hours, and 1.2's ping
+// history per game), Settings (1.2: upload limits per app) and 1.2's connection report.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -27,6 +28,9 @@ namespace HallowNet
         bool closingForReal; int ticks; string helperSeen;
         public string AppDetail;            // the app whose remote ends are shown (key), null = the list
         public string AppSort = AppSorts.Connections;
+        public string HistoryView = "day";  // 1.2: "day" (the last 24 hours) or "games" (ping history per game)
+        public string HistoryGame;          // 1.2: the game whose sessions are shown (key), null = every game
+        public string ReportText;           // 1.2: the report as shown (made when the page opens; Refresh makes it again)
         readonly Dictionary<string, string> rdns = new Dictionary<string, string>();
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         public Func<DateTime> Now;
@@ -42,7 +46,12 @@ namespace HallowNet
         }
         public void Rebuild() { Background = Ui.Res("Bg"); Foreground = Ui.Res("Text"); Content = Build(); Refresh(); }
         public void CloseForReal() { closingForReal = true; Close(); }
-        public void Go(string page) { if (Controller.PageIds.Contains(page)) { if (page != Page) AppDetail = null; Page = page; } Refresh(); }
+        public void Go(string page)
+        {
+            if (page == "games") { page = "history"; HistoryView = "games"; HistoryGame = null; }   // 1.2: History > Per game
+            if (Controller.PageIds.Contains(page) || page == "report") { if (page != Page) AppDetail = null; Page = page; if (page == "report") ReportText = null; }
+            Refresh();
+        }
         // once a second while visible: the live pages redraw; Settings only when the helper's state changed (and nobody is typing)
         public void Tick()
         {
@@ -50,6 +59,7 @@ namespace HallowNet
             try { UpdateStatus(); } catch { }
             if (Page == "settings") { if (helperSeen != E.Helper.State) Refresh(); return; }
             if (Page == "apps" && ticks % 2 == 1) return;
+            if (Page == "report") return;   // 1.2: the report stays as you read it (Refresh makes it again)
             if (Page == "history" && ticks % 30 != 0) return;
             Refresh();
         }
@@ -119,6 +129,9 @@ namespace HallowNet
             var m = new ContextMenu();
             var dg = MI(E.Diagnosing ? "Checking..." : "Diagnose now", "stethoscope", () => { E.StartDiagnosis(); Go("diagnose"); }); dg.IsEnabled = !E.Diagnosing; m.Items.Add(dg);
             m.Items.Add(new Separator());
+            m.Items.Add(MI("Ping history per game", "gamepad", () => Go("games")));
+            m.Items.Add(MI("Share a connection report", "copy", () => Go("report")));
+            m.Items.Add(new Separator());
             m.Items.Add(MI("Open the history folder", "folder-open", () => c.OpenFolder(Paths.LocalDir)));
             m.Items.Add(MI("Crash reports", "folder-open", () => c.OpenFolder(Crash.Dir)));
             m.Items.Add(MI("Check for updates", "arrows-rotate", () => { c.CheckForUpdate(true); Go("settings"); }));
@@ -172,6 +185,7 @@ namespace HallowNet
                     case "timeline": TimelinePage(sp); break;
                     case "history": HistoryPage(sp); break;
                     case "settings": SettingsPage(sp); break;
+                    case "report": ReportPage(sp); break;
                     default: OverviewPage(sp); break;
                 }
             }
@@ -441,12 +455,16 @@ namespace HallowNet
                 }
             }
             if (src != null) return new Image { Source = src, Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
-            // a letter tile (made-up apps, system processes, or no icon)
+            return Letter(r.Key, r.Name);
+        }
+        // a letter tile (made-up apps, system processes, games, or no icon)
+        static FrameworkElement Letter(string key, string name)
+        {
             var hues = new[] { "#6EB6FF", "#F2A65A", "#B08CFF", "#4FD1C5", "#6ED28C", "#E05A64" };
-            int h = 0; foreach (var ch in r.Key ?? "") h = (h * 31 + ch) & 0x7FFFFFFF;
+            int h = 0; foreach (var ch in key ?? "") h = (h * 31 + ch) & 0x7FFFFFFF;
             var col = hues[h % hues.Length];
             return new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(5), Background = Pal.Tint(70, col), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = string.IsNullOrEmpty(r.Name) ? "?" : r.Name.Substring(0, 1).ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Pal.B(col), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+                Child = new TextBlock { Text = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Pal.B(col), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
         }
 
         void AppDetailPage(StackPanel sp, AppRow r, bool helperOn)
@@ -465,7 +483,12 @@ namespace HallowNet
             var tools = new WrapPanel { Margin = new Thickness(-10, -4, 0, 8) };
             var lookup = Ui.Ghost("Look up names", "Asks your DNS server for each address's name (reverse DNS) - only when you click", () => LookUpNames(r)); tools.Children.Add(lookup);
             if (c.S.CustomTarget != null) { var stop = Ui.Ghost("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); }); stop.Margin = new Thickness(4, 0, 0, 0); tools.Children.Add(stop); }
+            // 1.2: an upload limit (a Windows QoS policy - explained, and Windows asks, before anything changes)
+            string why; var exe = QosLimits.ExeFor(r.Path, r.Key, out why); var lim = c.LimitOf(exe); var appName = r.Name;
+            var lb = Ui.Ghost(c.LimitBusy ? "Waiting for Windows..." : lim != null ? "Upload limit: " + Engine.Speed(lim.KBps) : "Limit uploads...", why ?? (lim != null ? "Change or remove the limit" : "Cap how fast this app sends, with a Windows QoS policy - explained first, and Windows asks for permission"), () => AskLimit(appName, exe));
+            lb.IsEnabled = exe != null && !c.LimitBusy; lb.Margin = new Thickness(4, 0, 0, 0); ToolTipService.SetShowOnDisabled(lb, true); tools.Children.Add(lb);
             card.Children.Add(tools);
+            if (c.LimitProblem != null) { var lp = Note(c.LimitProblem, "triangle-exclamation", true); lp.Margin = new Thickness(0, 0, 0, 10); card.Children.Add(lp); }
             var eps = r.Endpoints.Where(e => e.Remote != null && !Addr.IsLoopback(e.Remote)).OrderByDescending(e => e.DownBps + e.UpBps).ThenBy(e => e.Udp).ThenBy(e => e.Remote.ToString(), StringComparer.Ordinal).ToList();
             if (eps.Count == 0) card.Children.Add(Ui.Small(r.Udp > 0 && !helperOn ? "Only UDP ports - Windows' UDP table doesn't say who they talk to. With per-app bandwidth on, the helper sees UDP remote ends too." : "No remote ends right now."));
             foreach (var e in eps.Take(60))
@@ -580,7 +603,12 @@ namespace HallowNet
             sp.Children.Add(row);
             if (!c.S.PublicOn) { var n = Note("The public target is switched off in Settings, so the check can't find your ISP's router or test the internet - only your router and the game's server.", "circle-info", true); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
             var v = E.LastVerdict;
-            if (v != null && !running) sp.Children.Add(VerdictCard(v, d));
+            if (v != null && !running)
+            {
+                sp.Children.Add(VerdictCard(v, d));
+                var share = Ui.Ghost("Share a connection report", "A plain-text summary with no addresses or names - for a support chat or a forum", () => Go("report")); share.HorizontalAlignment = HorizontalAlignment.Left; share.Margin = new Thickness(-10, -4, 0, 0);
+                sp.Children.Add(share);
+            }
         }
         public FrameworkElement VerdictCard(Verdict v, DiagnosisRun d)
         {
@@ -649,8 +677,10 @@ namespace HallowNet
         // ================================================================ History
         void HistoryPage(StackPanel sp)
         {
+            if (HistoryView == "games") { GamesPage(sp); return; }
             var folder = Ui.Ghost("Open the history folder", "%LOCALAPPDATA%\\HallowNet - history.csv and timeline.csv", () => c.OpenFolder(Paths.LocalDir));
             H1("History", "The last 24 hours, one point a minute: ping (95th percentile) and packet loss to the main target, and the average download / upload. Shaded = a game was running.", sp, folder);
+            sp.Children.Add(HistoryTabs());
             var mins = E.History.List();
             long nowM = HistoryBook.MinuteOf(Now().ToUniversalTime());
             int n = HistoryBook.KeepMinutes;
@@ -683,6 +713,176 @@ namespace HallowNet
             sp.Children.Add(Ui.Card(s3));
             
             sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\history.csv): numbers per minute, no addresses, no names. Never sent anywhere."));
+        }
+
+        // 1.2: History's two views - the last 24 hours, and ping per game
+        FrameworkElement HistoryTabs()
+        {
+            var w = new WrapPanel { Margin = new Thickness(0, -6, 0, 14) };
+            foreach (var v in new[] { Tuple.Create("day", "Last 24 hours"), Tuple.Create("games", "Per game") })
+            {
+                var id = v.Item1;
+                var b = new ToggleButton { Content = v.Item2, Style = Ui.St("Pill"), IsChecked = HistoryView == id, Margin = new Thickness(0, 0, 4, 0) };
+                b.Click += (o, e) => { HistoryView = id; HistoryGame = null; Refresh(); };
+                w.Children.Add(b);
+            }
+            return w;
+        }
+        static string Day(DateTime local) { return local.ToString("ddd d MMM", Inv); }
+        static string Ms0(double v) { return double.IsNaN(v) ? "-" : Math.Round(v).ToString(Inv); }
+
+        // ================================================================ 1.2: ping history per game
+        void GamesPage(StackPanel sp)
+        {
+            var book = E.GameBook;
+            if (HistoryGame != null) { var ses = book.Of(HistoryGame); if (ses.Count > 0) { GameDetailPage(sp, ses); return; } HistoryGame = null; }
+            var sums = book.Summaries();
+            Button action;
+            if (book.CanUndo) action = Ui.Ghost("Undo clear", "Bring back the sessions you just cleared", () => { book.Undo(); c.SaveGames(); Refresh(); });
+            else { action = Ui.Ghost("Clear...", "Remove every game's ping history from this PC (asks first)", () => ClearGames()); action.IsEnabled = sums.Count > 0; }
+            H1("History", "Ping to each game's server, one session every time you play: averages, the worst sessions and the worst times of day.", sp, action);
+            sp.Children.Add(HistoryTabs());
+            var cur = book.Current;
+            if (cur != null) { var n = Note("Recording " + cur.Name + " now (" + GameHistoryBook.Duration(Math.Max(1, cur.Length.TotalMinutes)) + " so far) - the session is added here when the game ends.", "gamepad", false); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
+            if (!c.S.KeepGameHistory) { var n = Note("Ping history per game is switched off in Settings > Privacy - nothing new is recorded.", "circle-info", false); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
+            var list = new StackPanel();
+            var head = GameGrid(); AddCell(head, 1, "Game", true); AddCell(head, 2, "Average", true); AddCell(head, 3, "p95", true); AddCell(head, 4, "Loss", true); AddCell(head, 5, "Worst session", true);
+            head.Margin = new Thickness(10, 0, 10, 6); list.Children.Add(head);
+            foreach (var g in sums)
+            {
+                var row = GameGrid();
+                row.Children.Add(Letter(g.Key, g.Name));
+                var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                name.Children.Add(new TextBlock { Text = g.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                name.Children.Add(new TextBlock { Text = g.Sessions + (g.Sessions == 1 ? " session" : " sessions") + " · " + GameHistoryBook.Duration(g.PlayMinutes) + " · last " + Day(g.LastPlayed.ToLocalTime()), FontSize = 11, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis });
+                Grid.SetColumn(name, 1); row.Children.Add(name);
+                AddCell(row, 2, Classifier.Ms(g.AvgMs), false); AddCell(row, 3, Classifier.Ms(g.P95), false);
+                AddCell(row, 4, Classifier.Pct(g.LossPct), false);
+                AddCell(row, 5, g.Worst == null ? "-" : Classifier.Ms(g.Worst.P95) + " · " + Day(g.Worst.LocalStart), false);
+                var b = new Button { Content = row, Style = Ui.St("Row"), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 2), ToolTip = "Show " + g.Name + "'s sessions and worst times" };
+                var key = g.Key; b.Click += (o, e) => { HistoryGame = key; Refresh(); };
+                list.Children.Add(b);
+            }
+            if (sums.Count == 0) list.Children.Add(Ui.Small(c.S.KeepGameHistory ? "No games yet. Play something with Hallow Net running and the ping to its server shows up here when the game ends." : "No games recorded."));
+            sp.Children.Add(Ui.Card(list));
+            sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\games.csv): game names and ping numbers - no addresses. Never sent anywhere. Average = all replies; p95 = the typical session's 95th percentile."));
+        }
+        static Grid GameGrid()
+        {
+            var g = new Grid();
+            foreach (var w in new[] { 34.0, 0, 90, 80, 70, 150 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
+            return g;
+        }
+        void ClearGames()
+        {
+            var n = E.GameBook.List().Count;
+            if (!Dialog.Ask(this, "Clear the ping history for every game?", n + (n == 1 ? " session is" : " sessions are") + " removed from this PC. You can undo it until Hallow Net closes.", "Clear", "Keep them")) return;
+            E.GameBook.Clear(); c.SaveGames(); Refresh();
+        }
+
+        void GameDetailPage(StackPanel sp, List<GameSession> ses)
+        {
+            var back = Ui.Ghost("All games", "Back to every game", () => { HistoryGame = null; Refresh(); }); back.HorizontalAlignment = HorizontalAlignment.Left; back.Margin = new Thickness(-10, -6, 0, 8);
+            sp.Children.Add(back);
+            var sum = E.GameBook.Summaries().First(x => x.Key == HistoryGame);
+            int pub = ses.Count(x => x.Target == SessionTargets.Public);
+            H1(sum.Name, sum.Sessions + (sum.Sessions == 1 ? " session" : " sessions") + " since " + ses[0].LocalStart.ToString("d MMMM", Inv) + ", " + GameHistoryBook.Duration(sum.PlayMinutes) + " played. " +
+                (pub == ses.Count ? "Its server didn't answer ping, so these are pings to the public target while it ran." : pub > 0 ? "Pings to the game's server; sessions marked \"public target\" pinged the public target instead (no server answered)." : "Pings to the game's server while it ran."), sp);
+            var w = sum.Worst;
+            sp.Children.Add(Columns(
+                Tile("Average ping", Ms0(sum.AvgMs), "ms", "every reply, all sessions", null, null),
+                Tile("Typical p95", Ms0(sum.P95), "ms", "the middle session", sum.P95 >= 100 ? Warn : null, null),
+                Tile("Packet loss", Classifier.Pct(sum.LossPct), null, sum.Lost + " of " + sum.Sent + " pings", sum.LossPct >= 2 ? Bad : sum.LossPct > 0 ? Warn : null, null),
+                Tile("Worst session", w == null ? "-" : Ms0(w.P95), w == null ? null : "ms", w == null ? "" : "p95 · " + Day(w.LocalStart) + " " + w.LocalStart.ToString("HH:mm", Inv), w != null && w.P95 >= 100 ? Warn : null, null)));
+            // p95 per session (the latest 30)
+            var last = ses.Skip(Math.Max(0, ses.Count - 30)).ToList();
+            var s1 = new StackPanel(); s1.Children.Add(Ui.Label("P95 PER SESSION" + (ses.Count > 30 ? " - THE LATEST 30" : "")));
+            s1.Children.Add(new Graph { Height = 120, Points = Math.Max(last.Count, 8), MinMax = 20, Format = v => Math.Round(v).ToString(Inv) + " ms", LeftLabel = Day(last[0].LocalStart), RightLabel = "latest", Bars = true, Slots = true,
+                Series = { new GraphSeries { Values = Pad(last.Select(x => x.P95).ToArray(), Math.Max(last.Count, 8)), Stroke = PingBrush } },
+                Lines = { new GraphLine { Value = sum.P95, Label = "typical", Brush = Ui.Res("Muted") } } });
+            sp.Children.Add(Ui.Card(s1));
+            // worst times: the hours of the day, and the worst minutes
+            var s2 = new StackPanel(); s2.Children.Add(Ui.Label("WORST TIMES"));
+            var byHour = GameHistoryBook.ByHour(ses, d => d.ToLocalTime()); double wavg;
+            var worstHrs = GameHistoryBook.WorstHours(byHour, out wavg);
+            if (worstHrs != null)
+            {
+                var neg = byHour.Select(v => double.IsNaN(v) ? double.NaN : -v).ToArray(); double bavg; var bestHrs = GameHistoryBook.WorstHours(neg, out bavg);
+                var tw = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+                tw.Children.Add(Stat("worst time of day", worstHrs + " · " + Classifier.Ms(wavg), Warn));
+                if (bestHrs != null && bestHrs != worstHrs) tw.Children.Add(Stat("best", bestHrs + " · " + Classifier.Ms(-bavg), Good));
+                s2.Children.Add(tw);
+                s2.Children.Add(new Graph { Height = 120, Points = 24, MinMax = 20, Format = v => Math.Round(v).ToString(Inv) + " ms", LeftLabel = "00:00", RightLabel = "23:00", Bars = true, Slots = true, Series = { new GraphSeries { Values = byHour, Stroke = PingBrush } } });
+                s2.Children.Add(Ui.Small("Average p95 for each hour of the day you played (hours with less than 3 minutes of play are left out)."));
+            }
+            var wm = GameHistoryBook.WorstMinutes(ses, 5);
+            if (wm.Count > 0)
+            {
+                var wl = Ui.Label("THE WORST MINUTES"); wl.Margin = new Thickness(0, 14, 0, 6); s2.Children.Add(wl);
+                foreach (var m in wm)
+                {
+                    var d = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                    var t = new TextBlock { Text = Day(m.At.ToLocalTime()) + "  " + m.At.ToLocalTime().ToString("HH:mm", Inv), Width = 130, Foreground = Ui.Res("Muted"), FontFamily = new FontFamily("Consolas"), FontSize = 12 }; DockPanel.SetDock(t, Dock.Left); d.Children.Add(t);
+                    var v = new TextBlock { Text = Classifier.Ms(m.P95), Width = 80, FontWeight = FontWeights.SemiBold, Foreground = m.P95 >= 100 ? Warn : Ui.Res("Text") }; DockPanel.SetDock(v, Dock.Left); d.Children.Add(v);
+                    d.Children.Add(new TextBlock { Text = "p95 that minute, in a " + GameHistoryBook.Duration(m.Session.Length.TotalMinutes) + " session", Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis });
+                    s2.Children.Add(d);
+                }
+            }
+            if (worstHrs == null && wm.Count == 0) s2.Children.Add(Ui.Small("Not enough play yet."));
+            sp.Children.Add(Ui.Card(s2));
+            // every session, newest first
+            var s3 = new StackPanel(); s3.Children.Add(Ui.Label("SESSIONS"));
+            var head = SessionGrid(); AddCell(head, 0, "Started", true); AddCell(head, 1, "Length", true); AddCell(head, 2, "Average", true); AddCell(head, 3, "p95", true); AddCell(head, 4, "Loss", true); AddCell(head, 5, "Worst reply", true);
+            head.Margin = new Thickness(0, 0, 0, 6); s3.Children.Add(head);
+            foreach (var x in ses.AsEnumerable().Reverse().Take(50))
+            {
+                var g = SessionGrid(); g.Margin = new Thickness(0, 4, 0, 4);
+                AddCell(g, 0, Day(x.LocalStart) + " " + x.LocalStart.ToString("HH:mm", Inv), false); AddCell(g, 1, GameHistoryBook.Duration(x.Length.TotalMinutes), false);
+                AddCell(g, 2, Classifier.Ms(x.AvgMs), false); AddCell(g, 3, Classifier.Ms(x.P95), false); AddCell(g, 4, Classifier.Pct(x.LossPct), false);
+                var wr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                wr.Children.Add(new TextBlock { Text = double.IsNaN(x.WorstMs) ? "-" : Classifier.Ms(x.WorstMs) + " at " + x.WorstAt.ToLocalTime().ToString("HH:mm", Inv), VerticalAlignment = VerticalAlignment.Center });
+                if (x.Target == SessionTargets.Public) wr.Children.Add(Chip("public target"));
+                Grid.SetColumn(wr, 5); g.Children.Add(wr);
+                s3.Children.Add(g);
+            }
+            sp.Children.Add(Ui.Card(s3));
+        }
+        static Grid SessionGrid()
+        {
+            var g = new Grid();
+            foreach (var w in new[] { 140.0, 100, 90, 80, 70, 0 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
+            return g;
+        }
+        static double[] Pad(double[] v, int n) { if (v.Length >= n) return v; var r = new double[n]; for (int i = 0; i < n; i++) r[i] = i < v.Length ? v[i] : double.NaN; return r; }
+
+        // ================================================================ 1.2: upload limits
+        void AskLimit(string name, string exe)
+        {
+            if (exe == null || c.LimitBusy) return;
+            var cur = c.LimitOf(exe);
+            var k = LimitDialog.Ask(this, name, exe, cur == null ? 0 : cur.KBps);
+            if (k < 0 || (k == 0 && cur == null)) return;
+            c.SetLimit(exe, name, k, err => { if (err == null) c.Flash(k > 0 ? "upload" : "check", k > 0 ? name + " can now upload at most " + Engine.Speed(k) + "." : "The upload limit for " + name + " is gone.", 3); });
+            Refresh();
+        }
+
+        // ================================================================ 1.2: share a connection report
+        void ReportPage(StackPanel sp)
+        {
+            sp.MaxWidth = 900;
+            if (ReportText == null) ReportText = c.Report();
+            var again = Ui.Ghost("Refresh", "Make the report again with the latest numbers", () => { ReportText = null; Refresh(); });
+            H1("Share a connection report", "A plain-text summary to paste into a support chat, a Discord channel or a forum post. It has no IP addresses, no Wi-Fi network names and no user or PC names - read it below before you share it.", sp, again);
+            var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var save = new Button { Content = "Save as a text file...", Style = Ui.St("Accent"), Padding = new Thickness(18, 9, 18, 9), Margin = new Thickness(0, 0, 8, 0) };
+            save.Click += (s, e) => { var p = c.SaveReport(this, ReportText); if (p != null) c.Flash("check", "Report saved as " + System.IO.Path.GetFileName(p) + ".", 3); };
+            row.Children.Add(save);
+            row.Children.Add(Ui.Ghost("Copy to clipboard", "Copy the text so you can paste it", () => { if (c.CopyReport(ReportText)) c.Flash("copy", "Report copied - paste it wherever you need it.", 3); }));
+            row.Children.Add(new TextBlock { Text = "Nothing is sent anywhere - you choose where it goes.", Foreground = Ui.Res("Muted"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
+            sp.Children.Add(row);
+            var card = new StackPanel(); card.Children.Add(Ui.Label("THE REPORT"));
+            card.Children.Add(new TextBlock { Text = ReportText.TrimEnd(), FontFamily = new FontFamily("Consolas"), FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 17 });
+            sp.Children.Add(Ui.Card(card));
         }
 
         // ================================================================ Settings
@@ -768,12 +968,43 @@ namespace HallowNet
             al.Children.Add(bd);
             sp.Children.Add(Ui.Card(al));
 
+            // ---- 1.2: upload limits per app (Windows QoS policies - only when you ask, and Windows asks too)
+            var ql = new StackPanel(); ql.Children.Add(Ui.Label("UPLOAD LIMITS PER APP"));
+            ql.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8), Text =
+                "Windows can cap how fast one app uploads - handy for a cloud backup or a stream upload while you play. It's a Windows QoS policy, which needs administrator rights, so Hallow Net only adds one when you ask (Apps > an app > Limit uploads) and Windows asks for permission each time." });
+            foreach (var line in new[] {
+                "Uploads only - Windows can't slow an app's downloads without a driver, and Hallow Net doesn't install one.",
+                "Each limit ends by itself when Windows restarts; Remove takes it away now. Nothing else on your PC is changed." })
+                ql.Children.Add(Bullet("check", line, Ui.Res("Muted")));
+            var lims = c.S.Limits.ToList();
+            var lp = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+            if (lims.Count == 0) lp.Children.Add(Ui.Small("No limits set."));
+            foreach (var l in lims)
+            {
+                var d = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                var ex = l.Exe; var nm = l.Name ?? l.Exe;
+                var rm = Ui.Ghost("Remove", "Take this limit away now (Windows asks for permission)", () => c.SetLimit(ex, nm, 0, null)); rm.IsEnabled = !c.LimitBusy; DockPanel.SetDock(rm, Dock.Right); d.Children.Add(rm);
+                DateTime at; var since = DateTime.TryParse(l.SetAt, Inv, DateTimeStyles.None, out at) ? " · since " + at.ToString("HH:mm", Inv) : "";
+                var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                tx.Children.Add(Icons.WithText("upload", nm + " - at most " + Engine.Speed(l.KBps) + " up", 13, Ui.Res("Muted")));
+                tx.Children.Add(Ui.Small(ex + since));
+                d.Children.Add(tx);
+                lp.Children.Add(d);
+            }
+            if (lims.Count > 1) { var ra = Ui.Ghost("Remove all", "Take every limit away now (Windows asks once)", () => c.RemoveAllLimits(null)); ra.HorizontalAlignment = HorizontalAlignment.Left; ra.Margin = new Thickness(-10, 4, 0, 0); ra.IsEnabled = !c.LimitBusy; lp.Children.Add(ra); }
+            if (c.LimitBusy) lp.Children.Add(Ui.Small("Waiting for Windows..."));
+            ql.Children.Add(lp);
+            if (c.LimitProblem != null) ql.Children.Add(Note(c.LimitProblem, "triangle-exclamation", true));
+            sp.Children.Add(Ui.Card(ql));
+
             // ---- privacy
             var pv = new StackPanel(); pv.Children.Add(Ui.Label("PRIVACY"));
             pv.Children.Add(Ui.Switch("Show the Wi-Fi network's name", c.S.ShowNetworkName, on => { c.S.ShowNetworkName = on; c.S.Save(); }));
             pv.Children.Add(Ui.Small("Off: the Overview says \"Wi-Fi\" (handy for screenshots and streams). The name is never saved or shared either way."));
+            pv.Children.Add(Ui.Switch("Keep a ping history per game", c.S.KeepGameHistory, on => { c.S.KeepGameHistory = on; c.S.Save(); }));
+            pv.Children.Add(Ui.Small("History > Per game: the ping to each game's server, session by session (games.csv on this PC - game names and numbers, no addresses)."));
             foreach (var line in new[] {
-                "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names.",
+                "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names; the per-game history adds game names.",
                 "Other Hallow apps only see numbers (ping, loss, speeds, whether the helper is on) - never an address, a network name or an app name.",
                 "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn ? c.S.PublicTarget : "off") + ") and the game's server - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
                 pv.Children.Add(Bullet("lock", line, Ui.Res("Muted")));
@@ -814,6 +1045,7 @@ namespace HallowNet
             "Public ping target: 1.1.1.1 by default - Cloudflare's public DNS resolver (change it or switch it off above)",
             "Hallow VPN: NordVPN's network; the fast tunnel is NordLynx (WireGuard), the compatible tunnel IKEv2 - read from Hallow VPN's status file only",
             "VPN detection: adapters named after WireGuard, OpenVPN, NordLynx, Tailscale, ZeroTier and similar count as a VPN",
+            "Upload limits: Windows' QoS policies (New-NetQosPolicy, ActiveStore) - only the ones you add, through Windows' permission prompt",
             "Updates: GitHub releases" };
     }
 }

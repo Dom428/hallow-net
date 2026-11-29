@@ -46,6 +46,15 @@ namespace HallowNet
                 shot("timeline", "timeline"); narrow("timeline", "timeline");
                 shot("history", "history"); narrow("history", "history");
                 shot("settings", "settings"); narrow("settings", "settings");
+                // 1.2: ping history per game, the upload limit dialog, the connection report
+                mw.HistoryView = "games"; shot("history", "history-games"); narrow("history", "history-games");
+                mw.HistoryGame = "valorant-win64-shipping"; shot("history", "history-game"); narrow("history", "history-game"); mw.HistoryGame = null; mw.HistoryView = "day";
+                var lim = LimitDialog.Build("OneDrive", "OneDrive.exe", 0, k => { });
+                Snap.Save(lim, Path.Combine(into, "dialog-limit.png"), lim.Width, 0); lim.Close();
+                var lim2 = LimitDialog.Build("OneDrive", "OneDrive.exe", 1024, k => { });
+                Snap.Save(lim2, Path.Combine(into, "dialog-limit-change.png"), lim2.Width, 0); lim2.Close();
+                mw.Go("apps"); mw.AppDetail = "onedrive"; shot("apps", "apps-detail-limit"); mw.AppDetail = null;
+                shot("report", "report"); narrow("report", "report");
                 // the dialogs: the update question and the small notice (drawn, never shown)
                 var ask = Dialog.Build("Install Hallow Net v1.2 now?", Controller.UpdateQuestion, "Update now", "Not now");
                 Snap.Save(ask, Path.Combine(into, "dialog-update.png"), ask.Width, 0); ask.Close();
@@ -58,6 +67,40 @@ namespace HallowNet
                 mw.CloseForReal();
             }
             Console.WriteLine("Snapshots in " + dir);
+        }
+
+        // 1.2: invented sessions - an evening slump for VALORANT, a steady Rocket League, one lossy CS2 night
+        public static void SeedGames(GameHistoryBook book)
+        {
+            var rnd = new Random(12);
+            Action<string, string, int, int, int, double, double, bool> add = (key, name, daysAgo, hour, minutes, basePing, lossPct, eveningSlump) =>
+            {
+                var start = When.Date.AddDays(-daysAgo).AddHours(hour).AddMinutes(rnd.Next(0, 50)).ToUniversalTime();
+                var s = new GameSession { Key = key, Name = name, Start = start, End = start.AddMinutes(minutes) };
+                var all = new List<double>(); double worst = 0; DateTime worstAt = start; int sent = 0, lost = 0, spikes = 0;
+                for (int m = 0; m < minutes; m++)
+                {
+                    int h = start.AddMinutes(m).ToLocalTime().Hour;
+                    double bump = (eveningSlump && h >= 20 && h < 23 ? 14 + rnd.NextDouble() * 10 : 0) + (rnd.NextDouble() < 0.03 ? 25 + rnd.Next(60) : 0);
+                    var mm = new List<double>();
+                    for (int k = 0; k < 60; k++)
+                    {
+                        sent++;
+                        if (rnd.NextDouble() < lossPct / 100) { lost++; mm.Add(double.NaN); continue; }
+                        double v = basePing + bump + rnd.NextDouble() * 6 + (bump > 30 && rnd.NextDouble() < 0.3 ? bump : 0) + (rnd.NextDouble() < 0.004 ? 120 + rnd.Next(80) : 0);
+                        if (v > basePing + 80) spikes++;
+                        mm.Add(v); all.Add(v); if (v > worst) { worst = v; worstAt = start.AddMinutes(m).AddSeconds(k); }
+                    }
+                    s.MinuteP95.Add(PingStats.Compute(mm).P95);
+                }
+                var st = PingStats.Compute(all);
+                s.Sent = sent; s.Lost = lost; s.Spikes = spikes; s.AvgMs = all.Average(); s.P50 = st.P50; s.P95 = st.P95; s.Jitter = st.Jitter; s.WorstMs = worst; s.WorstAt = worstAt;
+                book.Sessions.Add(s);
+            };
+            book.Sessions.Clear();
+            foreach (var d in new[] { 19, 16, 13, 11, 8, 6, 4, 2, 1, 0 }) add("valorant-win64-shipping", "VALORANT", d, d == 0 ? 18 : d % 2 == 0 ? 20 : 17, 70 + rnd.Next(80), 30, 0.2, true);
+            foreach (var d in new[] { 15, 9, 5, 3 }) add("rocketleague", "Rocket League", d, 15, 40 + rnd.Next(40), 22, 0.05, false);
+            add("cs2", "Counter-Strike 2", 12, 21, 95, 38, 2.6, false); add("cs2", "Counter-Strike 2", 7, 20, 60, 36, 0.4, false);
         }
 
         // a finished 20-second check on a scripted network (no sleeping, no packets)
@@ -129,6 +172,10 @@ namespace HallowNet
             ev2(40, EventKinds.Spike, "3 pings in a row lost to VALORANT's server.", true);
             ev2(6, EventKinds.Game, "VALORANT ended.", false);
             ev2(3, EventKinds.Helper, "Per-app bandwidth: helper starting.", false);
+            // 1.2: made-up game sessions over the last 3 weeks, and one upload limit (never applied - --snap never elevates)
+            SeedGames(e.GameBook);
+            c.S.Limits.Add(new AppLimit { Exe = "OneDrive.exe", Name = "OneDrive", KBps = 1024, SetAt = When.AddMinutes(-25).ToString("s"), BootAt = QosLimits.BootStamp() });
+            ConnectionReport.Os = () => "Windows 11 (build 26100)";
             return c;
         }
     }

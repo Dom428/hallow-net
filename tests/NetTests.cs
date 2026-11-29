@@ -50,11 +50,15 @@ namespace HallowNet.Tests
                 HelperPipe();
                 AlertQueue();
                 HistoryRollup();
+                GameHistory();
+                UploadLimits();
+                ReportScrub();
                 SiblingsRead();
                 EngineRun();
                 PipeAndStatus();
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; Program.LoadTheme(app);
                 Pages();
+                NewPages();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -446,6 +450,172 @@ namespace HallowNet.Tests
             Ok(!Regex.IsMatch(text, @"\d+\.\d+\.\d+\.\d+") && text.StartsWith("minute,ping_p95_ms"), "history file: numbers only, no addresses");
         }
 
+        // ---------------- 1.2: ping history per game
+        static void GameHistory()
+        {
+            var b = new GameHistoryBook(); var t = new DateTime(2026, 11, 28, 20, 0, 0, DateTimeKind.Utc);
+            for (int s = 0; s < 180; s++) b.Second(t.AddSeconds(s), "game1", "Game One", SessionTargets.Server, new[] { new PingSample { T = t.AddSeconds(s), Ms = s == 90 ? 200 : s == 100 || s == 101 ? double.NaN : 30 + s % 3, Spike = s == 90 } });
+            Ok(b.Current != null && b.Current.Name == "Game One" && b.List().Count == 0, "games: recording while the game runs, nothing listed yet");
+            var d = b.End(t.AddSeconds(180));
+            Ok(d != null && b.List().Count == 1 && d.Sent == 180 && d.Lost == 2 && d.Spikes == 1 && Near(d.LossPct, 100.0 * 2 / 180, 1e-9), "games: pings, losses and spikes per session");
+            Ok(d.WorstMs == 200 && d.WorstAt == t.AddSeconds(90) && d.P50 == 31 && Near(d.AvgMs, 5687.0 / 178, 1e-9) && d.P95 == 32, "games: average, p50, p95 and the worst reply with its time");
+            Ok(d.MinuteP95.Count == 3 && d.MinuteP95.All(x => x == 32) && d.Target == SessionTargets.Server && d.Length.TotalSeconds == 179, "games: the p95 of every minute, the target, the length");
+            Ok(b.End(t.AddSeconds(200)) == null && b.List().Count == 1, "games: ending twice adds nothing");
+            for (int s = 0; s < 20; s++) b.Second(t.AddHours(1).AddSeconds(s), "game1", "Game One", SessionTargets.Server, new[] { new PingSample { Ms = 30 } });
+            Ok(b.End(t.AddHours(1).AddSeconds(20)) == null && b.List().Count == 1, "games: a session under 30 pings is dropped");
+            // no server at first: the public target stands in, and is dropped once the server answers
+            var t2 = t.AddHours(2);
+            for (int s = 0; s < 10; s++) b.Second(t2.AddSeconds(s), "game2", "Game Two", SessionTargets.Public, new[] { new PingSample { Ms = 15 } });
+            for (int s = 10; s < 70; s++) b.Second(t2.AddSeconds(s), "game2", "Game Two", SessionTargets.Server, new[] { new PingSample { Ms = 50 } });
+            for (int s = 70; s < 75; s++) b.Second(t2.AddSeconds(s), "game2", "Game Two", SessionTargets.Public, new[] { new PingSample { Ms = 15 } });
+            d = b.End(t2.AddSeconds(75));
+            Ok(d != null && d.Sent == 60 && d.P50 == 50 && d.Target == SessionTargets.Server && d.Start == t2, "games: the server replaces the public stand-in and the two are never mixed");
+            var t3 = t.AddHours(3);
+            for (int s = 0; s < 40; s++) b.Second(t3.AddSeconds(s), "game3", null, SessionTargets.Public, new[] { new PingSample { Ms = 20 } });
+            b.Second(t3.AddSeconds(41), "game1", "Game One", SessionTargets.Server, null);
+            var g3 = b.List().LastOrDefault(x => x.Key == "game3");
+            Ok(g3 != null && g3.Target == SessionTargets.Public && g3.Name == "Game3" && b.Current != null && b.Current.Key == "game1", "games: a server that never answered -> public target; switching games ends the session");
+            b.Second(t3.AddMinutes(30), "game1", "Game One", SessionTargets.Server, new[] { new PingSample { Ms = 30 } });
+            Ok(b.Current.Start == t3.AddMinutes(30), "games: a long gap (the PC slept) starts a new session");
+            b.End(t3.AddMinutes(30));
+            // summaries
+            var sum = b.Summaries();
+            Ok(sum.Count == 3 && sum[0].Key == "game3" && sum.First(x => x.Key == "game1").Sessions == 1 && sum.First(x => x.Key == "game2").Worst != null, "games: one summary per game, latest played first");
+            var x2 = new GameSession { Key = "game1", Name = "Game One", Start = t.AddDays(1), End = t.AddDays(1).AddMinutes(2), Sent = 120, Lost = 0, AvgMs = 60, P50 = 60, P95 = 80, MinuteP95 = new List<double> { 70, 90 } };
+            b.Sessions.Add(x2);
+            var g1 = b.Summaries().First(x => x.Key == "game1");
+            Ok(g1.Sessions == 2 && Near(g1.AvgMs, (5687.0 + 60 * 120) / (178 + 120), 1e-9) && g1.Worst == x2 && g1.P95 == 32 && Near(g1.LossPct, 100.0 * 2 / 300, 1e-9), "games: averages weighted by replies, the worst session, overall loss");
+            var wm = GameHistoryBook.WorstMinutes(b.Of("game1"), 2);
+            Ok(wm.Count == 2 && wm[0].P95 == 90 && wm[0].At == x2.Start.AddMinutes(1) && wm[1].P95 == 70, "games: the worst minutes, worst first");
+            var hours = new double[24]; for (int h = 0; h < 24; h++) hours[h] = double.NaN; hours[18] = 30; hours[19] = 34; hours[20] = 50; hours[21] = 48; hours[22] = 30;
+            double avg; Ok(GameHistoryBook.WorstHours(hours, out avg) == "20:00-22:00" && avg == 49, "games: the worst hours of the day (" + GameHistoryBook.WorstHours(hours, out avg) + ")");
+            var bh = GameHistoryBook.ByHour(new[] { new GameSession { Start = new DateTime(2026, 11, 28, 20, 58, 0, DateTimeKind.Utc), MinuteP95 = new List<double> { 10, 20, 30, 40, 50, double.NaN } } }, x => x);
+            Ok(double.IsNaN(bh[20]) && bh[21] == 40 && double.IsNaN(bh[5]), "games: average p95 per hour of the day (hours under 3 minutes left out)");
+            Ok(GameHistoryBook.Duration(45) == "45 min" && GameHistoryBook.Duration(130) == "2 h 10 min" && GameHistoryBook.Duration(120) == "2 h", "games: durations in words");
+            // games.csv
+            var f = Paths.GamesFile; madeFiles.Add(f); madeFiles.Add(f + ".tmp");
+            b.Sessions.Add(new GameSession { Key = "evil", Name = "A, \"B\";\nC", Start = t.AddDays(2), End = t.AddDays(2).AddMinutes(1), Sent = 60 });
+            b.Save(f);
+            var back = new GameHistoryBook(); back.Load(f, t.AddDays(3));
+            var text = File.ReadAllText(f);
+            Ok(back.List().Count == b.List().Count && back.Of("game1").Last().MinuteP95.SequenceEqual(new List<double> { 70, 90 }) && back.Of("game1").First().WorstAt == t.AddSeconds(90) && back.Of("game2")[0].Target == SessionTargets.Server, "games.csv: saved and loaded (sessions, minutes, worst time, target)");
+            Ok(text.StartsWith(GameHistoryBook.Header) && !Regex.IsMatch(text, @"\d+\.\d+\.\d+\.\d+") && text.Split('\n').Where(l => l.Length > 0).All(l => l.Split(',').Length == 15), "games.csv: one clean line per session, no addresses");
+            var old = new GameHistoryBook(); old.Load(f, t.AddDays(GameHistoryBook.KeepDays + 10));
+            Ok(old.List().Count == 0, "games.csv: sessions older than " + GameHistoryBook.KeepDays + " days are dropped");
+            // clear asks first in the window; here: clear and undo
+            int n = b.List().Count;
+            Ok(b.Clear() == n && b.List().Count == 0 && b.CanUndo && b.Undo() && b.List().Count == n && !b.CanUndo, "games: clear can be undone");
+            // switched off: nothing recorded
+            FakeNet net; FakeProcesses procs; var tt = new DateTime(2026, 11, 28, 21, 0, 0);
+            var e = NewEngine(out net, out procs, () => tt, FakePinger.Scenario("good")); e.S.KeepGameHistory = false;
+            e.Games.Extra = () => new[] { "valorant-win64-shipping" };
+            for (int i = 0; i < 60; i++) { tt = tt.AddSeconds(1); net.Advance(1); e.Pings.ProbeAll(); e.Tick(); }
+            Ok(e.GameBook.Current == null && e.GameBook.List().Count == 0, "games: \"Keep a ping history per game\" off -> nothing recorded");
+            e.Dispose();
+        }
+
+        // ---------------- 1.2: upload limits (Windows QoS policies through UAC - never run here: a fake runner records the scripts)
+        static void UploadLimits()
+        {
+            string why;
+            Ok(QosLimits.ExeFor(@"C:\Users\Alex\AppData\Local\Microsoft\OneDrive\OneDrive.exe", "onedrive", out why) == "OneDrive.exe" && why == null, "limits: the exe name a policy matches");
+            Ok(QosLimits.ExeFor(null, "system", out why) == null && why != null, "limits: no path -> can't be limited (says why)");
+            Ok(QosLimits.ExeFor(@"C:\Windows\System32\svchost.exe", "svchost", out why) == null && why.Contains("Windows"), "limits: Windows' own processes are never limited");
+            Ok(QosLimits.ExeFor(@"C:\x\a';calc.exe", "a", out why) == null && QosLimits.ExeFor(@"C:\x\b$(x).exe", "b", out why) == null && !QosLimits.Valid("x\".exe"), "limits: odd file names are refused (no way into the command)");
+            var add = QosLimits.AddScript("OneDrive.exe", 1024);
+            Ok(add.Contains("New-NetQosPolicy -Name 'Hallow Net - OneDrive.exe' -AppPathNameMatchCondition 'OneDrive.exe' -ThrottleRateActionBitsPerSecond 8388608 -PolicyStore ActiveStore") && add.Contains("exit 0") && add.Contains("Remove-NetQosPolicy"), "limits: the add script (ActiveStore, 1 MB/s = 8388608 bit/s, replaces an older one)");
+            var rm = QosLimits.RemoveScript(new[] { "OneDrive.exe", "svchost.exe" });
+            Ok(rm.Contains("Remove-NetQosPolicy -Name 'Hallow Net - OneDrive.exe' -PolicyStore ActiveStore") && !rm.Contains("svchost") && !rm.Contains("New-NetQosPolicy"), "limits: the remove script touches only Hallow Net's own policies");
+            bool threw = false; try { QosLimits.AddScript("svchost.exe", 100); } catch (ArgumentException) { threw = true; }
+            Ok(threw, "limits: an invalid exe never becomes a script");
+            // old settings files load with safe defaults
+            var sf = Path.Combine(Dir, "settings.json"); madeFiles.Add(sf); madeFiles.Add(sf + ".tmp");
+            File.WriteAllText(sf, "{\"PublicOn\":true,\"PublicTarget\":\"1.1.1.1\",\"Alerts\":\"after\",\"Look\":\"dark\"}");
+            var s1 = NetSettings.Load();
+            Ok(s1.KeepGameHistory && s1.Limits != null && s1.Limits.Count == 0 && s1.Alerts == AlertModes.AfterGames, "settings: a 1.1 settings file loads (per-game history on, no limits)");
+            File.WriteAllText(sf, "{\"Limits\":[{\"Exe\":\"svchost.exe\",\"KBps\":100},{\"Exe\":\"OBS64.exe\",\"KBps\":512},null,{\"Exe\":\"x.exe\",\"KBps\":0}]}");
+            var s2 = NetSettings.Load();
+            Ok(s2.Limits.Count == 1 && s2.Limits[0].Exe == "OBS64.exe", "settings: broken or unsafe limits are dropped on load");
+            File.Delete(sf);
+            // the controller in test mode: a fake runner, never runas
+            var c = new Controller(false);
+            var fake = c.Elevated as FakeElevated;
+            Ok(fake != null, "limits: test mode never elevates (fake runner)");
+            var bootNow = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc); var oldBoot = QosLimits.BootTime; QosLimits.BootTime = () => bootNow;
+            string res = "unset";
+            c.SetLimit("OneDrive.exe", "OneDrive", 1024, r => res = r);
+            Ok(res == null && c.S.Limits.Count == 1 && c.S.Limits[0].KBps == 1024 && fake.Scripts.Count == 1 && fake.Scripts[0].Contains("New-NetQosPolicy") && c.E.Alerts.List().Any(x => x.Text.StartsWith("Upload limit for OneDrive")), "limits: added after Windows said yes, remembered, on the Timeline");
+            c.SetLimit("OneDrive.exe", "OneDrive", 512, null);
+            Ok(c.S.Limits.Count == 1 && c.S.Limits[0].KBps == 512 && c.LimitOf("onedrive.EXE") != null, "limits: changing replaces the old one");
+            fake.Answer = 1223; c.SetLimit("OneDrive.exe", "OneDrive", 0, r => res = r);
+            Ok(res == "declined" && c.S.Limits.Count == 1 && c.LimitProblem.Contains("said no"), "limits: you said no at the prompt -> nothing changes, and it says so");
+            fake.Answer = 1; c.SetLimit("OBS64.exe", "OBS", 2048, r => res = r);
+            Ok(res != null && c.S.Limits.Count == 1 && c.LimitProblem.StartsWith("Nothing was changed"), "limits: Windows refused -> nothing remembered");
+            fake.Answer = 0; c.SetLimit("OBS64.exe", "OBS", 2048, null);
+            c.RemoveAllLimits(r => res = r);
+            Ok(res == null && c.S.Limits.Count == 0 && fake.Scripts.Last().Contains("OneDrive.exe") && fake.Scripts.Last().Contains("OBS64.exe"), "limits: remove all, in one Windows prompt");
+            c.SetLimit("OneDrive.exe", "OneDrive", 1024, null);
+            QosLimits.BootTime = () => bootNow.AddHours(5);   // Windows restarted
+            c.ForgetEndedLimits();
+            Ok(c.S.Limits.Count == 0 && c.E.Alerts.List().Any(x => x.Text.StartsWith("Upload limits ended with the Windows restart")), "limits: forgotten after a restart (ActiveStore policies end with it)");
+            QosLimits.BootTime = oldBoot;
+            var snap = new Controller(true); int before = ((FakeElevated)snap.Elevated).Scripts.Count;
+            snap.SetLimit("OneDrive.exe", "OneDrive", 1024, r => res = r);
+            Ok(res == "not now" && ((FakeElevated)snap.Elevated).Scripts.Count == before && snap.S.Limits.Count == 0, "limits: --snap never runs anything");
+            c.StopForTests(); snap.StopForTests(); Family.Stopping = false;
+            if (File.Exists(sf)) File.Delete(sf);
+        }
+
+        // ---------------- 1.2: the connection report never carries addresses or names
+        static void ReportScrub()
+        {
+            var secrets = new[] { "Alex-PC", "Made-up network", "Alex" };
+            var dirty = "ip 1.1.1.1 and 203.0.113.50:443, v6 2606:4700:4700::1111 and fe80::1%12, mac AA-BB-CC-DD-EE-FF / aa:bb:cc:dd:ee:ff, mail me@example.com, C:\\Users\\Alex\\x.txt, pc ALEX-pc, ssid made-up NETWORK, user alex.";
+            var clean = ConnectionReport.Scrub(dirty, secrets);
+            Ok(!Regex.IsMatch(clean, @"\d+\.\d+\.\d+\.\d+") && !clean.Contains("2606") && !clean.Contains("fe80") && !clean.ToLowerInvariant().Contains("aa-bb") && !clean.Contains("aa:bb") && !clean.Contains("@") && !clean.ToLowerInvariant().Contains("alex") && !clean.ToLowerInvariant().Contains("made-up"), "report: addresses, MACs, e-mail, user folders and names are scrubbed (" + clean + ")");
+            Ok(Updater.Show(new Version(1, 4)) == "1.4" && Updater.Show(new Version(1, 4, 1)) == "1.4.1" && Updater.Show(new Version(1, 4, 0)) == "1.4", "updates: patch versions show as 1.4.1, others as 1.4");
+            var keep = "At 21:40 on 2026-11-27: Wi-Fi 6 (802.11ax), 5 GHz, channel 44, Hallow Net 1.2, p95 38 ms, loss 0.2%.";
+            Ok(ConnectionReport.Scrub(keep, secrets) == keep, "report: times, dates, versions and numbers are kept");
+        }
+
+        // ---------------- 1.2: the new screens draw, and the report from made-up data is clean
+        static void NewPages()
+        {
+            foreach (var light in new[] { false, true })
+            {
+                Look.IsLight = light; Program.LoadTheme(Application.Current);
+                var c = Snaps.Seeded(); var mw = new MainWindow(c);
+                Func<List<string>> draw = () =>
+                {
+                    var content = (UIElement)mw.Content; mw.Content = null; var host = new System.Windows.Controls.Border { Width = 900, Child = content };
+                    host.Measure(new Size(900, double.PositiveInfinity)); host.Arrange(new Rect(host.DesiredSize));
+                    var tx = Texts(host); mw.Content = host.Child; host.Child = null; return tx;
+                };
+                mw.Go("games"); var g = draw();
+                Ok(mw.Page == "history" && mw.HistoryView == "games" && g.Contains("Per game") && g.Contains("VALORANT") && g.Contains("Counter-Strike 2") && g.Contains("WORST SESSION") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.2: History > Per game lists every game (" + (light ? "light" : "dark") + ")");
+                mw.HistoryGame = "valorant-win64-shipping"; mw.Refresh(); g = draw();
+                Ok(g.Contains("WORST TIMES") && g.Contains("THE WORST MINUTES") && g.Contains("SESSIONS") && g.Contains("worst time of day".ToUpperInvariant()) && !g.Any(x => x.StartsWith("Couldn't draw")), "1.2: a game's sessions, averages and worst times (" + (light ? "light" : "dark") + ")");
+                mw.Go("report"); g = draw();
+                var rep = mw.ReportText;
+                Ok(g.Contains("THE REPORT") && g.Contains("Save as a text file...") && rep.Contains("PING PER GAME") && rep.Contains("VALORANT: 10 sessions"), "1.2: the report page shows the whole report first (" + (light ? "light" : "dark") + ")");
+                c.S.ShowNetworkName = true; c.E.Wifi = c.E.Net.Wifi(c.E.Physical, true); var r2 = c.Report();
+                Ok(!Regex.IsMatch(r2, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}") && !r2.Contains("Made-up network") && !r2.Contains("192.168") && !r2.Contains("203.0.113") && (Environment.UserName.Length < 3 || !r2.ToLowerInvariant().Contains(Environment.UserName.ToLowerInvariant())) && !r2.ToLowerInvariant().Contains(Environment.MachineName.ToLowerInvariant()) && !r2.Contains("Alex"), "1.2: the report has no IPs, Wi-Fi name, user or PC name - even with the name shown");
+                mw.Go("settings"); g = draw();
+                Ok(g.Contains("UPLOAD LIMITS PER APP") && g.Any(x => x.StartsWith("OneDrive - at most 1.0 MB/s up")) && g.Contains("Keep a ping history per game"), "1.2: Settings shows the upload limits and the per-game history switch");
+                mw.Go("apps"); mw.AppDetail = "onedrive"; mw.Refresh(); g = draw();
+                Ok(g.Contains("Upload limit: 1.0 MB/s"), "1.2: an app with a limit says so on its page");
+                mw.AppDetail = "svchost"; mw.Refresh(); g = draw();
+                Ok(g.Contains("Limit uploads..."), "1.2: the limit button is on every app (greyed for Windows' own)");
+                var dlg = LimitDialog.Build("OneDrive", "OneDrive.exe", 0, k => { }); var dt = Texts((DependencyObject)dlg.Content);
+                Ok(dt.Any(x => x.StartsWith("Uploads only")) && dt.Any(x => x.Contains("-PolicyStore ActiveStore")) && dt.Any(x => x.Contains("restarts")), "1.2: the limit dialog explains uploads-only, admin, undo and shows the command");
+                dlg.Close();
+                mw.CloseForReal(); c.E.Dispose();
+            }
+            var cc = new Controller(true);
+            Ok(cc.Command("open nowhere").Contains("games") && cc.Command("open nowhere").Contains("report"), "pipe: open knows games and report");
+            cc.StopForTests(); Family.Stopping = false;
+        }
+
         // ---------------- Hallow VPN / Torrents status.json
         static void SiblingsRead()
         {
@@ -510,6 +680,8 @@ namespace HallowNet.Tests
             e.Games.Extra = () => new string[0];
             for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); }
             Ok(!e.Gaming && shown.Count == 1 && shown[0].StartsWith("While you played VALORANT"), "engine: one summary toast after the game");
+            var gs = e.GameBook.List();
+            Ok(gs.Count == 1 && gs[0].Key == "valorant-win64-shipping" && gs[0].Name == "VALORANT" && gs[0].Target == SessionTargets.Server && gs[0].Sent >= 150 && !double.IsNaN(gs[0].P95) && gs[0].Spikes >= 1 && e.GameBook.Current == null, "engine 1.2: the game's session is in the per-game history when it ends (" + (gs.Count == 0 ? 0 : gs[0].Sent) + " pings)");
             Ok(e.Pings.Get(TargetKeys.Game) == null, "engine: the game's server isn't pinged after the game");
             // with the helper: per-app big download names the app
             var e2 = NewEngine(out net, out procs, () => t, FakePinger.Scenario("good"));

@@ -20,6 +20,7 @@ namespace HallowNet
         public static string Dir { get { return TestDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HallowNet"); } }
         public static string LocalDir { get { return TestDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HallowNet"); } }
         public static string HistoryFile { get { return Path.Combine(LocalDir, "history.csv"); } }
+        public static string GamesFile { get { return Path.Combine(LocalDir, "games.csv"); } }   // 1.2: ping history per game
         // another Hallow app's data folder (its status.json). Test mode: <testdir>\siblings\<folder>
         public static string Sibling(string folder)
         {
@@ -55,6 +56,9 @@ namespace HallowNet
         [DataMember] public string CustomTarget;                // "Ping this" from an app's detail (an IP) - replaces the automatic game target
         // ---- what's shown
         [DataMember] public bool ShowNetworkName;               // the Wi-Fi network's name (SSID) - hidden unless you tick it
+        [DataMember] public bool KeepGameHistory = true;        // 1.2: ping history per game (games.csv, local only)
+        // ---- 1.2: upload limits Hallow Net added as Windows QoS policies (ActiveStore - they end when Windows restarts)
+        [DataMember] public List<AppLimit> Limits = new List<AppLimit>();
         // ---- alerts
         [DataMember] public string Alerts = AlertModes.All;
         [DataMember] public int SpikeMs = 80;                   // a reply this much above the usual is a spike
@@ -69,7 +73,7 @@ namespace HallowNet
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; KeepGameHistory = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
 
         public void Fix()
         {
@@ -81,6 +85,8 @@ namespace HallowNet
             SpikeMs = Math.Max(20, Math.Min(1000, SpikeMs <= 0 ? 80 : SpikeMs));
             BigDownloadKBps = Math.Max(256, Math.Min(1024 * 1024, BigDownloadKBps <= 0 ? 2048 : BigDownloadKBps));
             Look = HallowNet.Look.Normalize(Look);
+            if (Limits == null) Limits = new List<AppLimit>();
+            Limits = Limits.Where(l => l != null && QosLimits.Valid(l.Exe) && l.KBps > 0).GroupBy(l => l.Exe.ToLowerInvariant()).Select(g => g.Last()).ToList();
         }
 
         static DataContractJsonSerializer Ser() { return new DataContractJsonSerializer(typeof(NetSettings), new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true }); }

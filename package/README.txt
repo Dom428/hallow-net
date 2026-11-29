@@ -1,9 +1,19 @@
-HALLOW NET 1.1.1 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.2 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.2
+- Ping history per game (History > Per game): average, p95, loss and the worst session for every game you play, the worst
+  times of day and the worst minutes, every session. Kept on this PC; switch it off in Settings > Privacy.
+- Upload limits per app (Apps > an app > Limit uploads): a Windows QoS policy for that one program. It needs admin, so Hallow Net
+  explains it first and Windows asks; it ends by itself when Windows restarts, and Settings can remove it any time. Uploads only -
+  Windows can't slow down downloads without a driver.
+- Share a connection report (More > Share a connection report): plain text with no addresses, Wi-Fi names, user or PC names -
+  read it, then save or copy it. Nothing is sent anywhere.
+- Update notices show patch versions in full (v1.4.1).
 
 WHAT'S NEW IN 1.1.1
 - Cleaner wording: Hallow's own names on everyday screens; the parts that power it are listed under Settings > About
@@ -38,9 +48,11 @@ PRIVACY
 - The only packets Hallow Net sends are pings (router, DNS, the public target, the game's server), a name lookup when you click
   "Look up names", and the daily update check on GitHub.
 - Other Hallow apps only see numbers - never an address, a Wi-Fi name or an app name.
-- Hallow Net never changes a network setting, firewall rule or adapter, and never turns on location access.
+- Hallow Net never changes a network setting, firewall rule or adapter, and never turns on location access - except an upload
+  limit you add yourself (through Windows' prompt; gone after a restart).
 
 UNINSTALL
-Windows Settings > Apps > Hallow Net > Uninstall. The history is always removed.
+Windows Settings > Apps > Hallow Net > Uninstall. The history (and the per-game history) is always removed. Upload limits end
+with the next Windows restart (or remove them in Settings first).
 
 Icons: Font Awesome Free by Fonticons, Inc. (CC BY 4.0) - see FontAwesome-LICENSE.txt.

@@ -23,14 +23,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Net")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("What your connection is really doing: speeds, apps, ping, and whether it's your Wi-Fi, your internet or the game")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace HallowNet
 {
     public static class Program
     {
-        public const string Version = "1.1.1";
+        public const string Version = "1.2";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -120,10 +120,12 @@ namespace HallowNet
             fake = snap || Paths.TestMode;
             E = new Engine(S, net ?? (fake ? (INet)FakeNet.Sample() : new RealNet()), pinger ?? (fake ? (IPinger)FakePinger.Scenario("spiky") : new RealPinger()), procs ?? (fake ? (IProcessSource)FakeProcs() : new RealProcesses()));
             E.Helper.TestMode = fake;
+            Elevated = fake ? (IElevated)new FakeElevated() : new RealElevated();   // 1.2: test mode and --snap never elevate
             if (fake) E.FullScreenNow = () => false;
             else E.Games.FindRoots();
         }
         public static FakeProcesses FakeProcs() { return new FakeProcesses(); }
+        public IElevated Elevated;
 
         // ================================================================ start
         public void Start(bool hidden)
@@ -131,6 +133,8 @@ namespace HallowNet
             if (Paths.TestMode) Notice.Log = msg => { try { File.AppendAllText(Path.Combine(Paths.Dir, "notice.log"), DateTime.Now.ToString("HH:mm:ss") + " " + msg + Environment.NewLine); } catch { } };
             E.History.Load(Paths.HistoryFile, DateTime.UtcNow);
             E.Alerts.Load(TimelineFile);
+            E.GameBook.Load(Paths.GamesFile, DateTime.UtcNow);
+            ForgetEndedLimits();
             E.Alerts.Toast = (t, x) => ui.BeginInvoke(new Action(() => ShowToast(t, x)));
             if (!Paths.TestMode) { SetupTray(); try { Toasts.EnsureShortcutId(Program.ExePath); } catch { } }
             Family.Serve("Net", Command);
@@ -167,7 +171,77 @@ namespace HallowNet
             if (st != null && st.Replied) t += ", ping " + Classifier.Ms(st.P50);
             return t.Length > 63 ? t.Substring(0, 63) : t;
         }
-        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); }) { IsBackground = true }.Start(); }
+        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; var g = E.GameBook; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); g.Save(Paths.GamesFile); }) { IsBackground = true }.Start(); }
+        public void SaveGames() { if (SnapMode) return; var g = E.GameBook; new Thread(() => g.Save(Paths.GamesFile)) { IsBackground = true }.Start(); }
+
+        // ================================================================ 1.2: upload limits (Windows QoS policies - asks Windows for admin each time)
+        public volatile bool LimitBusy; public string LimitProblem;
+        // the limits Hallow Net added before Windows restarted are gone (ActiveStore) - forget them and say so on the Timeline
+        public void ForgetEndedLimits()
+        {
+            var ended = QosLimits.Ended(S.Limits);
+            if (ended.Count == 0) return;
+            foreach (var l in ended) S.Limits.Remove(l);
+            S.Save();
+            E.Alerts.Raise(EventKinds.Switch, "Upload limits ended with the Windows restart: " + string.Join(", ", ended.Select(l => l.Name ?? l.Exe)) + ".", false, false);
+        }
+        public AppLimit LimitOf(string exe) { return exe == null ? null : S.Limits.FirstOrDefault(l => string.Equals(l.Exe, exe, StringComparison.OrdinalIgnoreCase)); }
+        // kbps > 0 adds / changes the limit, 0 removes it. Runs in the background; done(null) = it worked, done("declined"), or the problem.
+        public void SetLimit(string exe, string name, int kbps, Action<string> done)
+        {
+            if (SnapMode || LimitBusy || !QosLimits.Valid(exe)) { if (done != null) done("not now"); return; }
+            string script;
+            try { script = kbps > 0 ? QosLimits.AddScript(exe, kbps) : QosLimits.RemoveScript(new[] { exe }); } catch { if (done != null) done("not a program Windows can limit"); return; }
+            RunLimits(script, () =>
+            {
+                var old = LimitOf(exe); if (old != null) S.Limits.Remove(old);
+                if (kbps > 0) S.Limits.Add(new AppLimit { Exe = exe, Name = name ?? exe, KBps = kbps, SetAt = DateTime.Now.ToString("s"), BootAt = QosLimits.BootStamp() });
+                E.Alerts.Raise(EventKinds.Switch, kbps > 0 ? "Upload limit for " + (name ?? exe) + ": " + Engine.Speed(kbps) + " (until Windows restarts)." : "Upload limit for " + (name ?? exe) + " removed.", false, E.Gaming);
+            }, done);
+        }
+        public void RemoveAllLimits(Action<string> done)
+        {
+            var exes = S.Limits.Select(l => l.Exe).ToList();
+            if (SnapMode || LimitBusy || exes.Count == 0) { if (done != null) done("not now"); return; }
+            RunLimits(QosLimits.RemoveScript(exes), () => { S.Limits.Clear(); E.Alerts.Raise(EventKinds.Switch, "All upload limits removed.", false, E.Gaming); }, done);
+        }
+        // one elevated PowerShell run (Windows asks); the settings change only when it worked
+        void RunLimits(string script, Action worked, Action<string> done)
+        {
+            LimitBusy = true; LimitProblem = null;
+            var runner = Elevated;
+            Action work = () =>
+            {
+                string err; int code;
+                try { code = runner.Run(script, out err); } catch (Exception ex) { code = 1; err = ex.Message; }
+                Action finish = () =>
+                {
+                    LimitBusy = false;
+                    string result = code == 0 ? null : code == 1223 ? "declined" : (err ?? "Windows refused the change.");
+                    if (code == 0) { worked(); S.Save(); }
+                    else LimitProblem = code == 1223 ? "You said no at the Windows prompt - nothing was changed." : "Nothing was changed: " + result;
+                    if (done != null) done(result);
+                    if (Main != null) Main.Refresh();
+                };
+                if (runner is FakeElevated) finish(); else ui.BeginInvoke(finish);
+            };
+            if (runner is FakeElevated) work(); else new Thread(() => work()) { IsBackground = true, Name = "qos" }.Start();
+        }
+
+        // ================================================================ 1.2: share a connection report (you see it first; nothing is sent)
+        public string Report() { return ConnectionReport.Build(E, S, E.Now()); }
+        public string SaveReport(Window owner, string text)
+        {
+            if (SnapMode || Paths.TestMode) return null;
+            var d = new Microsoft.Win32.SaveFileDialog { FileName = ConnectionReport.FileName(DateTime.Now), DefaultExt = ".txt", Filter = "Text file (*.txt)|*.txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
+            if (d.ShowDialog(owner) != true) return null;
+            try { File.WriteAllText(d.FileName, text.Replace("\n", "\r\n"), new UTF8Encoding(false)); return d.FileName; } catch (Exception e) { Flash("triangle-exclamation", "Couldn't save the report: " + e.Message, 4); return null; }
+        }
+        public bool CopyReport(string text)
+        {
+            if (SnapMode || Paths.TestMode) return false;
+            try { Clipboard.SetText(text.Replace("\n", "\r\n")); return true; } catch { return false; }
+        }
 
         // ================================================================ helper
         public string TurnOnHelper()
@@ -282,6 +356,7 @@ namespace HallowNet
         bool OnUi(Action a) { var op = ui.BeginInvoke(a); return op.Wait(TimeSpan.FromSeconds(10)) == DispatcherOperationStatus.Completed; }
         static string Ok(Dictionary<string, object> d) { return "ok " + Family.Json(d); }
         public static readonly string[] PageIds = { "overview", "apps", "ping", "diagnose", "timeline", "history", "settings" };
+        public static readonly string[] MorePages = { "games", "report" };   // 1.2: History > Per game, and the connection report (no tabs of their own)
         public string Command(string line)
         {
             var parts = (line ?? "").Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -292,8 +367,8 @@ namespace HallowNet
             if (cmd == "open")
             {
                 if (arg == "") return OnUi(() => OpenMain(null)) ? "ok" : "error busy";
-                if (PageIds.Contains(arg)) return OnUi(() => OpenMain(arg)) ? "ok" : "error busy";
-                return "error use open [" + string.Join("|", PageIds) + "]";
+                if (PageIds.Contains(arg) || MorePages.Contains(arg)) return OnUi(() => OpenMain(arg)) ? "ok" : "error busy";
+                return "error use open [" + string.Join("|", PageIds.Concat(MorePages)) + "]";
             }
             if (cmd == "diagnose")
             {
@@ -349,7 +424,7 @@ namespace HallowNet
                     S.LastUpdateCheck = DateTime.Now.ToString("s"); S.Save();
                     if (r == null) { if (manual) UpdateText = "Couldn't reach GitHub - try again later."; }
                     else if (!Updater.IsNewer(r)) { if (manual) UpdateText = "You have the newest version (v" + Program.Version + ")."; }
-                    else { pending = r; UpdateText = "Hallow Net v" + r.Version.ToString(2) + " is available."; if (!manual) Balloon("Hallow Net", UpdateText + " Open Settings to update."); }
+                    else { pending = r; UpdateText = "Hallow Net v" + Updater.Show(r.Version) + " is available."; if (!manual) Balloon("Hallow Net", UpdateText + " Open Settings to update."); }
                     if (Main != null) Main.Refresh();
                 }));
             }) { IsBackground = true }.Start();
@@ -359,9 +434,9 @@ namespace HallowNet
         public void InstallUpdate(Window owner)
         {
             if (pending == null) return;
-            if (!Dialog.Ask(owner, "Install Hallow Net v" + pending.Version.ToString(2) + " now?", UpdateQuestion, "Update now", "Not now")) return;
+            if (!Dialog.Ask(owner, "Install Hallow Net v" + Updater.Show(pending.Version) + " now?", UpdateQuestion, "Update now", "Not now")) return;
             var r = pending; UpdateText = "Updating...";
-            E.Helper.Stop(); E.History.Flush(); E.History.Save(Paths.HistoryFile);
+            E.Helper.Stop(); E.History.Flush(); E.History.Save(Paths.HistoryFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile);
             new Thread(() => { var err = Updater.Install(r); ui.BeginInvoke(new Action(() => { UpdateText = err ?? "Installing - Hallow Net reopens by itself."; if (Main != null) Main.Refresh(); })); }) { IsBackground = true }.Start();
         }
 
@@ -372,7 +447,7 @@ namespace HallowNet
             try { WriteStatusSync(false); } catch { }
             Family.Stopping = true;
             E.Dispose();   // stops the ping threads and tells the helper to stop
-            try { E.History.Flush(); E.History.Save(Paths.HistoryFile); E.Alerts.Save(TimelineFile); } catch { }
+            try { E.History.Flush(); E.History.Save(Paths.HistoryFile); E.Alerts.Save(TimelineFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile); } catch { }
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             foreach (Window w in Application.Current.Windows.Cast<Window>().ToList()) try { w.Close(); } catch { }
             Application.Current.Shutdown();

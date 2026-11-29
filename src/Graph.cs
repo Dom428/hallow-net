@@ -24,6 +24,7 @@ namespace HallowNet
         public Brush GridBrush, TextBrush, MarkBrush, BandBrush;
         public bool Bars;                   // draw the first series as bars (history)
         public bool Spark;                  // v1.1: a sparkline for the dashboard tiles - no grid, no labels, the full width
+        public bool Slots;                  // 1.2: bars sit in equal slots with a gap (few bars: sessions, hours of the day)
 
         public Graph() { SnapsToDevicePixels = true; ClipToBounds = true; }
 
@@ -66,8 +67,10 @@ namespace HallowNet
                 int off = Points - s.Values.Length;
                 if (Bars && s == Series[0])
                 {
-                    double bw = Math.Max(1, (right - left) / Points - 0.6);
-                    for (int i = 0; i < s.Values.Length; i++) { var v = s.Values[i]; if (double.IsNaN(v) || v <= 0) continue; dc.DrawRectangle(s.Stroke, null, new Rect(X(i + off) - bw / 2, Y(v), bw, bottom - Y(v))); }
+                    double slot = (right - left) / Math.Max(1, Points);
+                    double bw = Slots ? Math.Max(2, Math.Min(slot * 0.62, 36)) : Math.Max(1, (right - left) / Points - 0.6);
+                    Func<int, double> cx = i => Slots ? left + slot * (i + 0.5) : X(i);
+                    for (int i = 0; i < s.Values.Length; i++) { var v = s.Values[i]; if (double.IsNaN(v) || v <= 0) continue; dc.DrawRectangle(s.Stroke, null, new Rect(cx(i + off) - bw / 2, Y(v), bw, bottom - Y(v))); }
                     continue;
                 }
                 var sp = new Pen(s.Stroke, s.Thickness) { LineJoin = PenLineJoin.Round }; sp.Freeze();
