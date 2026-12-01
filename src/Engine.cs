@@ -21,6 +21,8 @@ namespace HallowNet
         public readonly AlertCenter Alerts = new AlertCenter();
         public readonly HistoryBook History = new HistoryBook();
         public readonly GameHistoryBook GameBook = new GameHistoryBook();   // 1.2: ping history per game
+        public readonly AppHistoryBook AppHistory = new AppHistoryBook();   // 1.3: per-app history (opt-in, the helper's numbers)
+        public readonly UdpWatch UdpGuess = new UdpWatch();                 // 1.3: the game's UDP match socket without the helper
         public Func<DateTime> Now = () => DateTime.Now;
         public Func<bool> FullScreenNow = () => GameWatcher.FullscreenOn;
         public Func<VpnState> VpnSource = Siblings.Vpn; public Func<TorrentsState> TorrentsSource = Siblings.Torrents;
@@ -59,6 +61,7 @@ namespace HallowNet
                 else if (series.Key == TargetKeys.Public) lock (gameSamples) publicSamples.Add(sample);
             };
             Helper.Frame += f => { lock (recentFlows) { recentFlows.Add(Tuple.Create(Now(), f.Flows)); recentFlows.RemoveAll(x => (Now() - x.Item1).TotalSeconds > 10); } };
+            Helper.Frame += f => { if (S.KeepAppHistory) AppHistory.Add(Now().ToUniversalTime(), f, NameOf); };   // 1.3: only when you switched it on
             Helper.Now = () => Now();
             Alerts.Now = () => Now(); Alerts.Mode = () => S.Alerts;
         }
@@ -91,6 +94,7 @@ namespace HallowNet
             if (ps.Count == 0) History.AddSecond(utc, null, d, u, Gaming);
             else for (int i = 0; i < ps.Count; i++) History.AddSecond(utc, ps[i], i == 0 ? d : double.NaN, i == 0 ? u : double.NaN, Gaming);
             RecordGame(utc);
+            AppHistory.Tick(utc);
         }
 
         // 1.2: the running game's session gets this second's pings to its server - or, when no server was found or it ignores ping,
@@ -118,7 +122,7 @@ namespace HallowNet
             GameKey = Games.Current; GameName = Games.CurrentName;
             try { FullScreen = FullScreenNow(); } catch { FullScreen = false; }
             if (Gaming && !wasGaming) { if (GameKey != null) Alerts.Raise(EventKinds.Game, GameName + " started.", false, true); bigRaised.Clear(); }
-            if (!Gaming && wasGaming) { Alerts.Raise(EventKinds.Game, (lastGameName ?? "The full-screen app") + " ended.", false, false); Alerts.GameEnded(lastGameName); GameTarget = null; GameTargets = new List<GameTarget>(); }
+            if (!Gaming && wasGaming) { Alerts.Raise(EventKinds.Game, (lastGameName ?? "The full-screen app") + " ended.", false, false); Alerts.GameEnded(lastGameName); GameTarget = null; GameTargets = new List<GameTarget>(); UdpGuess.Reset(); }
             if (Gaming) lastGameName = GameName ?? lastGameName;
             if (!Gaming) lastGameName = null;
             wasGaming = Gaming;
@@ -189,6 +193,7 @@ namespace HallowNet
             if (Helper.State == HelperStates.On) lock (Helper.Totals) totals = Helper.Totals.ToDictionary(k => k.Key, v => (long[])v.Value.Clone());
             else totals = EStatsTotals(tcp);
             var key = GameKey;
+            if (key == null) UdpGuess.Reset();
             var rows = AppBook.Build(tcp, udp, NameOf, frame, totals, k => key != null && k == key);
             AppsNow = rows; AppsAt = Now();
             // the game's server
@@ -198,15 +203,20 @@ namespace HallowNet
                 List<FlowBytes> flows = null;
                 if (Helper.State == HelperStates.On) lock (recentFlows) flows = recentFlows.SelectMany(x => x.Item2).ToList();
                 var list = AppBook.GameTargets(gp, tcp, flows);
+                // 1.3: without the helper's UDP view, a guess from when the game opened its match socket (UDP + TCP tables only)
+                list = UdpWatch.Merge(list, UdpGuess.Update(Now(), key, gp, udp, tcp));
                 GameTargets = list;
                 var cur = GameTarget;
                 // keep the current target while it's still among the candidates and no better kind (UDP over TCP over web) turned up
+                // (1.3: compared with how the current address is found NOW - e.g. "udp" no longer once the helper is off)
                 var best = list.FirstOrDefault();
+                var still = cur == null ? null : list.FirstOrDefault(x => x.Ip.Equals(cur.Ip));
                 if (best == null) GameTarget = null;
-                else if (cur == null || !list.Any(x => x.Ip.Equals(cur.Ip)) || Rank(best.How) > Rank(cur.How)) GameTarget = best;
+                else if (still == null || Rank(best.How) > Rank(still.How)) GameTarget = best;
+                else GameTarget = still;
             }
         }
-        static int Rank(string how) { return how == "udp" ? 3 : how == "tcp" ? 2 : how == "web" ? 1 : 0; }
+        static int Rank(string how) { return how == "udp" ? 4 : how == "match" ? 3 : how == "tcp" ? 2 : how == "web" ? 1 : 0; }
         // without the helper: TCP bytes per process from extended statistics - only when collection is already on (checked every 5 min)
         Dictionary<int, long[]> EStatsTotals(List<TcpConn> tcp)
         {

@@ -55,10 +55,14 @@ namespace HallowNet.Tests
                 ReportScrub();
                 SiblingsRead();
                 EngineRun();
+                AppHistory_();
+                UdpMatch();
+                TraceRightsCheck();
                 PipeAndStatus();
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; Program.LoadTheme(app);
                 Pages();
                 NewPages();
+                Pages13();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -707,6 +711,184 @@ namespace HallowNet.Tests
             e3.Tick(); e3.Tick();
             Ok(e3.StartDiagnosis(true) && e3.LastVerdict != null && e3.LastVerdict.Kind == VerdictKinds.Isp && e3.Alerts.List().Any(x => x.Kind == EventKinds.Diag), "engine: diagnose (fake ISP trouble) -> ISP, logged");
             e3.Dispose();
+        }
+
+        // ---------------- 1.3: per-app history (opt-in) from made-up helper frames
+        static void AppHistory_()
+        {
+            var net = FakeNet.Sample();
+            Func<int, Tuple<string, string>> names = pid => { string p; var n = net.ProcessName(pid, out p); return n == null ? null : Tuple.Create(n, p); };
+            var t = new DateTime(2026, 11, 28, 20, 0, 10, DateTimeKind.Utc); long m0 = HistoryBook.MinuteOf(t);
+            Func<HelperFrame> frame = () => new HelperFrame { Seconds = 1, Procs = {
+                new ProcBytes { Pid = 2200, In = 600000, Out = 1000 }, new ProcBytes { Pid = 2400, In = 30000, Out = 1000 }, new ProcBytes { Pid = 2401, In = 30000, Out = 1000 },
+                new ProcBytes { Pid = 2300, In = 20000, Out = 20000 }, new ProcBytes { Pid = 2500, In = 15000, Out = 100 }, new ProcBytes { Pid = 2600, In = 100, Out = 9000 },
+                new ProcBytes { Pid = 4, In = 50, Out = 50 }, new ProcBytes { Pid = 9999, In = 10, Out = 0 }, new ProcBytes { Pid = 1100, In = 0, Out = 0 } } };
+            var b = new AppHistoryBook();
+            b.Add(t, frame(), names); b.Add(t.AddSeconds(1), frame(), names);
+            Ok(b.List().Count == 0, "apps 1.3: nothing is kept until the minute is over");
+            b.Add(t.AddSeconds(60), frame(), names);
+            var first = b.List().Where(x => x.Minute == m0).ToList();
+            Ok(first.Count == AppHistoryBook.TopPerMinute && first[0].Key == "steam" && first[0].In == 1200000 && first[0].Out == 2000, "apps 1.3: a minute keeps the busiest 5 apps, busiest first, bytes added up");
+            var ff = first.FirstOrDefault(x => x.Key == "firefox");
+            Ok(ff != null && ff.In == 120000 && ff.Name == "Firefox", "apps 1.3: an app's processes are one row with a readable name");
+            Ok(!first.Any(x => x.Key == "system" || x.Key == "?" || x.Key == "svchost"), "apps 1.3: the 6th app and later (and silent ones) aren't kept");
+            b.Tick(t.AddSeconds(125));
+            Ok(b.List().Count(x => x.Minute == m0 + 1) == 5, "apps 1.3: the minute closes on the engine's tick even when no frame comes");
+            Ok(Near(b.Series("steam", m0 + 2, 3)[0], 1202000 / 60.0 / 1024, 1e-6) && double.IsNaN(b.Series("steam", m0 + 2, 3)[2]) && double.IsNaN(b.Series("system", m0 + 2, 3)[0]), "apps 1.3: an app's KB/s per minute for the chart (gaps where it wasn't among the busiest)");
+            var tot = b.Totals();
+            Ok(tot[0].Key == "steam" && tot[0].Minutes == 2 && tot[0].In == 1800000 && tot[0].Busiest != null && tot[0].Busiest.Minute == m0, "apps 1.3: totals per app over the day, busiest first, with the busiest minute");
+            Ok(b.MinuteCount == 2, "apps 1.3: minutes recorded");
+            b.Add(t.AddHours(25), frame(), names); b.Tick(t.AddHours(25).AddMinutes(2));
+            Ok(b.List().All(x => x.Minute > HistoryBook.MinuteOf(t.AddHours(1))), "apps 1.3: older than 24 hours is dropped");
+            // apps.csv
+            var f = Paths.AppsFile; madeFiles.Add(f); madeFiles.Add(f + ".tmp");
+            b.Minutes.Add(new AppMinute { Minute = HistoryBook.MinuteOf(t.AddHours(25)) - 3, Key = "evil", Name = "A, \"B\";\nC", In = 5, Out = 6 });
+            b.Save(f);
+            var text = File.ReadAllText(f);
+            var back = new AppHistoryBook(); back.Load(f, t.AddHours(25).AddMinutes(3));
+            Ok(back.List().Count == b.List().Count && back.Totals().First().Key == b.Totals().First().Key && back.List().Any(x => x.Key == "evil" && x.In == 5), "apps.csv 1.3: saved and loaded");
+            Ok(text.StartsWith(AppHistoryBook.Header) && !Regex.IsMatch(text, @"\d+\.\d+\.\d+\.\d+") && !text.Contains(@"C:\") && text.Split('\n').Where(l => l.Length > 0).All(l => l.Split(',').Length == 5), "apps.csv 1.3: one clean line per app per minute - no addresses, no paths");
+            var old = new AppHistoryBook(); old.Load(f, t.AddHours(60));
+            Ok(old.List().Count == 0, "apps.csv 1.3: nothing older than 24 hours is loaded");
+            int cnt = b.List().Count;
+            Ok(b.Clear() == cnt && b.List().Count == 0 && b.CanUndo && b.Undo() && b.List().Count == cnt && !b.CanUndo, "apps 1.3: delete can be undone");
+            // settings: off by default, and off when an older settings file doesn't know it
+            var sf = Path.Combine(Paths.Dir, "settings.json"); File.WriteAllText(sf, "{\"PublicOn\":true,\"KeepGameHistory\":true}");
+            Ok(!new NetSettings().KeepAppHistory && !NetSettings.Load().KeepAppHistory && NetSettings.Load().KeepGameHistory, "apps 1.3: off by default and in older settings files");
+            File.Delete(sf);
+            // the engine: nothing recorded while it's off, the helper's frames rolled up when it's on
+            FakeNet en; FakeProcesses procs; var tt = new DateTime(2026, 11, 28, 21, 0, 0);
+            var e = NewEngine(out en, out procs, () => tt, FakePinger.Scenario("good")); e.Helper.State = HelperStates.On;
+            var agg = new Aggregator(); var rnd = new Random(9);
+            Action<int> run = secs => { for (int i = 0; i < secs; i++) { tt = tt.AddSeconds(1); en.Advance(1); foreach (var x in FakeNet.HelperEvents(rnd)) agg.Add(x); e.Helper.Take(agg.Take(tt.ToUniversalTime())); e.Tick(); } };
+            run(130);
+            Ok(e.AppHistory.List().Count == 0, "apps 1.3: \"Keep a per-app history\" off (the default) -> nothing recorded");
+            e.S.KeepAppHistory = true; run(130);
+            var rec = e.AppHistory.List();
+            Ok(rec.Count >= 3 && rec.First().Key == "steam" && rec.Any(x => x.Key == "valorant-win64-shipping") && rec.All(x => x.Name != null && !x.Name.Contains("\\")), "apps 1.3: on + helper -> the busiest apps per minute (" + rec.Count + " rows)");
+            Ok(!e.StatusNumbers().Values.Any(v => v is string && ((string)v).ToLowerInvariant().Contains("steam")), "apps 1.3: never in status numbers");
+            e.Dispose();
+        }
+
+        // ---------------- 1.3: the game's UDP match socket without the helper (made-up tables only)
+        static void UdpMatch()
+        {
+            var t0 = new DateTime(2026, 11, 28, 21, 0, 0); var pids = new[] { 10 };
+            Func<int, int, string, UdpEp> u = (pid, port, local) => new UdpEp { Pid = pid, LocalPort = port, Local = A(local) };
+            Func<int, string, int, int, TcpConn> c = (pid, remote, rport, lport) => new TcpConn { Pid = pid, State = 5, Remote = A(remote), RemotePort = rport, Local = A("192.168.1.42"), LocalPort = lport };
+            var udp = new List<UdpEp> { u(10, 5000, "0.0.0.0"), u(10, 5353, "0.0.0.0"), u(99, 6000, "0.0.0.0") };
+            var tcp = new List<TcpConn> { c(10, "198.51.100.77", 443, 40001), c(10, "203.0.113.50", 7081, 40002) };
+            var w = new UdpWatch();
+            Ok(w.Update(t0, "g", pids, udp, tcp) == null && w.Match == null, "udp 1.3: the first look only notes the start-up ports and connections");
+            udp.Add(u(10, 61240, "0.0.0.0")); udp.Add(u(99, 61300, "0.0.0.0"));
+            tcp.Add(c(10, "203.0.113.80", 7090, 40003)); tcp.Add(c(10, "198.51.100.90", 443, 40004)); tcp.Add(c(99, "203.0.113.99", 7000, 40005)); tcp.Add(c(10, "192.168.1.20", 9000, 40006));
+            Ok(w.Update(t0.AddSeconds(5), "g", pids, udp, tcp) == null && w.Match == null, "udp 1.3: a new port must still be there at the next look");
+            var g = w.Update(t0.AddSeconds(10), "g", pids, udp, tcp);
+            Ok(w.Match != null && w.Match.LocalPort == 61240 && w.Match.Since == t0.AddSeconds(5), "udp 1.3: the game's new UDP port is its match socket (" + (w.Match == null ? "-" : w.Match.LocalPort.ToString()) + ")");
+            Ok(g != null && g.Ip.ToString() == "203.0.113.80" && g.Port == 7090 && g.How == "match" && g.Describe().Contains("guess"), "udp 1.3: the non-web connection that opened with it is the likely match server");
+            Ok(g != null && g.Ip.ToString() != "203.0.113.50" && g.Ip.ToString() != "198.51.100.90" && g.Ip.ToString() != "203.0.113.99", "udp 1.3: never a start-up connection, a web one, a LAN one or another app's");
+            var merged = UdpWatch.Merge(AppBook.GameTargets(pids, tcp, null), g);
+            Ok(merged[0] == g && merged.Count(x => x.Ip.Equals(g.Ip)) == 1 && merged.Any(x => x.How == "tcp"), "udp 1.3: the guess goes on top of the TCP candidates (no duplicate)");
+            var flows = new List<FlowBytes> { new FlowBytes { Pid = 10, Udp = true, Remote = A("203.0.113.60"), Port = 7100, In = 5000, Out = 2000 } };
+            var withHelper = AppBook.GameTargets(pids, tcp, flows);
+            Ok(UdpWatch.Merge(withHelper, g).SequenceEqual(withHelper) && withHelper[0].How == "udp", "udp 1.3: with the helper's UDP view the guess isn't used");
+            udp.RemoveAll(x => x.LocalPort == 61240);
+            Ok(w.Update(t0.AddSeconds(15), "g", pids, udp, tcp) == null && w.Match == null, "udp 1.3: the match socket closes -> no match, no guess");
+            Ok(w.Update(t0.AddSeconds(20), "other", pids, udp, tcp) == null && w.Match == null, "udp 1.3: another game starts afresh");
+            // a connection that opened long after the socket isn't matched; loopback and short-lived ports never count
+            var w2 = new UdpWatch(); var u2 = new List<UdpEp> { u(10, 5000, "0.0.0.0") }; var t2 = new List<TcpConn>();
+            w2.Update(t0, "g", pids, u2, t2);
+            u2.Add(u(10, 62000, "127.0.0.1")); u2.Add(u(10, 61500, "0.0.0.0"));
+            w2.Update(t0.AddSeconds(5), "g", pids, u2, t2); w2.Update(t0.AddSeconds(10), "g", pids, u2, t2);
+            Ok(w2.Match != null && w2.Match.LocalPort == 61500 && w2.Guess == null, "udp 1.3: a match socket with no connection -> no address guessed (loopback port ignored)");
+            t2.Add(c(10, "203.0.113.81", 7090, 40010));
+            Ok(w2.Update(t0.AddSeconds(100), "g", pids, u2, t2) == null && w2.Update(t0.AddSeconds(105), "g", pids, u2, t2) == null, "udp 1.3: a connection opened over 45 s later isn't taken for the match server");
+            u2.Add(u(10, 61600, "0.0.0.0")); w2.Update(t0.AddSeconds(110), "g", pids, u2, t2); u2.RemoveAll(x => x.LocalPort == 61600); w2.Update(t0.AddSeconds(115), "g", pids, u2, t2);
+            Ok(w2.Match != null && w2.Match.LocalPort == 61500, "udp 1.3: a port that's gone at the next look never counts");
+            // the engine (no helper): the guess becomes the game's target and is pinged
+            FakeNet net; FakeProcesses procs; var tt = new DateTime(2026, 11, 28, 21, 0, 0);
+            var fp = FakePinger.Scenario("good"); fp.Script["203.0.113.80"] = k => 41;
+            var e = NewEngine(out net, out procs, () => tt, fp);
+            e.Games.Extra = () => new[] { "valorant-win64-shipping" };
+            Action<int> run = secs => { for (int i = 0; i < secs; i++) { tt = tt.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); } };
+            run(12);
+            Ok(e.GameTarget != null && e.GameTarget.How == "tcp" && e.UdpGuess.Match == null, "engine 1.3: no new port -> the TCP target as before");
+            lock (net.UdpRows) net.UdpRows.Add(new UdpEp { Pid = 2100, LocalPort = 61240, Local = A("0.0.0.0") });
+            lock (net.TcpRows) net.TcpRows.Add(new TcpConn { Pid = 2100, State = 5, Remote = A("203.0.113.80"), RemotePort = 7090, Local = A("192.168.1.42"), LocalPort = 50990 });
+            run(15);
+            Ok(e.GameTarget != null && e.GameTarget.How == "match" && e.GameTarget.Ip.ToString() == "203.0.113.80" && e.Pings.Get(TargetKeys.Game) != null && e.Pings.Get(TargetKeys.Game).Target.ToString() == "203.0.113.80", "engine 1.3: the likely match server is pinged as the game's server");
+            Ok(!Regex.IsMatch(Family.Json(e.StatusNumbers()), @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"), "engine 1.3: still no address in the status numbers");
+            e.Games.Extra = () => new string[0]; run(8);
+            Ok(e.GameTarget == null && e.UdpGuess.Match == null, "engine 1.3: the game ends -> the match is forgotten");
+            e.Dispose();
+        }
+
+        // ---------------- 1.3: Performance Log Users - detection only, from made-up group lists
+        static void TraceRightsCheck()
+        {
+            Ok(!TraceRights.IsMember(new[] { "S-1-1-0", "S-1-5-32-545" }) && TraceRights.IsMember(new[] { "S-1-5-32-545", "S-1-5-32-559" }) && TraceRights.IsMember(new[] { " s-1-5-32-559 " }), "trace rights 1.3: Performance Log Users (S-1-5-32-559) is recognised");
+            Ok(!TraceRights.IsMember(null) && !TraceRights.IsMember(new string[] { null, "" }) && !TraceRights.IsMember(new[] { "S-1-5-32-5590" }), "trace rights 1.3: nothing else counts");
+            var keep = TraceRights.GroupSids;
+            var c = new Controller(true);
+            Ok(!TraceRights.CanTraceWithoutPrompt, "trace rights 1.3: test mode / --snap use a made-up group list (not this PC's token)");
+            TraceRights.GroupSids = () => { throw new InvalidOperationException(); };
+            Ok(!TraceRights.CanTraceWithoutPrompt, "trace rights 1.3: a failing lookup means no");
+            // detection never changes how the helper starts: test mode still never elevates, and a real start still asks Windows
+            var h = new HelperHost(); string args = null; h.TestMode = true; h.Launch = (exe, a) => { args = a; return "declined"; };
+            TraceRights.GroupSids = () => new[] { TraceRights.PerformanceLogUsers };
+            h.Start("HallowNet.exe");
+            Ok(args != null && args.Contains("--fake-etw") && h.State == HelperStates.Declined, "trace rights 1.3: membership doesn't change how the helper starts");
+            h.Dispose(); c.E.Dispose(); TraceRights.GroupSids = () => new string[0];
+            GC.KeepAlive(keep);
+        }
+
+        // ---------------- 1.3: the new screens (made-up data, like --snap), light and dark
+        static void Pages13()
+        {
+            foreach (var light in new[] { false, true })
+            {
+                Look.IsLight = light; Program.LoadTheme(Application.Current);
+                var c = Snaps.Seeded(); var mw = new MainWindow(c); var lk = light ? "light" : "dark";
+                Func<double, List<string>> draw = width =>
+                {
+                    var content = (UIElement)mw.Content; mw.Content = null; var host = new System.Windows.Controls.Border { Width = width, Child = content };
+                    host.Measure(new Size(width, double.PositiveInfinity)); host.Arrange(new Rect(host.DesiredSize));
+                    var tx = Texts(host); mw.Content = host.Child; host.Child = null; return tx;
+                };
+                mw.Go("app-history"); var g = draw(1100);
+                Ok(mw.Page == "history" && mw.HistoryView == "apps" && g.Contains("Per app") && g.Contains("DOWNLOAD + UPLOAD PER APP (AVERAGE PER MINUTE)") && g.Contains("THE LAST 24 HOURS") && g.Contains("Steam") && g.Contains("Delete history...") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.3: History > Per app - chart and list (" + lk + ")");
+                g = draw(900);
+                Ok(g.Contains("THE LAST 24 HOURS") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.3: History > Per app at the narrowest window (" + lk + ")");
+                var kept = c.E.AppHistory.Minutes.ToList(); c.E.AppHistory.Minutes.Clear(); c.S.KeepAppHistory = false; mw.Refresh(); g = draw(1100);
+                Ok(g.Contains("PER-APP HISTORY IS OFF") && g.Contains("Keep a per-app history") && !g.Contains("THE LAST 24 HOURS"), "1.3: per-app history off (the default) explains itself and offers to switch on (" + lk + ")");
+                c.E.AppHistory.Minutes.AddRange(kept); mw.Refresh(); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("Per-app history is switched off")) && g.Contains("Steam"), "1.3: switched off with history kept -> still shown, says nothing new is recorded (" + lk + ")");
+                c.S.KeepAppHistory = true;
+                mw.Go("settings"); g = draw(1100);
+                Ok(g.Contains("Keep a per-app history (stores app names)") && g.Any(x => x.Contains("Performance Log Users") && x.Contains("still starts through Windows' prompt")), "1.3: Settings has the opt-in switch and the Performance Log Users note (" + lk + ")");
+                TraceRights.GroupSids = () => new[] { "S-1-5-32-545" }; mw.Refresh(); g = draw(1100);
+                Ok(!g.Any(x => x.Contains("Performance Log Users")), "1.3: no note when the account isn't in the group (" + lk + ")");
+                var rep = c.Report(); var sj = c.StatusJson();
+                Ok(!rep.Contains("Spotify") && !rep.Contains("Firefox") && !sj.Contains("Spotify") && !sj.ToLowerInvariant().Contains("steam"), "1.3: per-app history never goes into the report or status.json");
+                // no helper: a match socket and the connection that opened with it
+                c.E.Helper.State = HelperStates.Off; c.E.Helper.Last = null; c.S.Helper = HelperModes.Off;
+                var fn = (FakeNet)c.E.Net; ((FakePinger)c.E.Pinger).Script["203.0.113.80"] = k => 41;
+                var mt = Snaps.When; c.E.Now = () => mt;
+                lock (fn.UdpRows) fn.UdpRows.Add(new UdpEp { Pid = 2100, Local = A("0.0.0.0"), LocalPort = 61240 });
+                lock (fn.TcpRows) fn.TcpRows.Add(new TcpConn { Pid = 2100, Local = A("192.168.1.42"), LocalPort = 50990, Remote = A("203.0.113.80"), RemotePort = 7090, State = 5 });
+                for (int i = 0; i < 30; i++) { mt = Snaps.When.AddSeconds(i); if (i % 5 == 0) c.E.RefreshApps(); c.E.UpdateTargets(); c.E.Pings.ProbeAll(); }
+                mw.Go("ping"); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("a guess without the helper")) && g.Any(x => x.Contains("203.0.113.80")), "1.3: the Ping page pings the likely match server and says it's a guess (" + lk + ")");
+                mw.Go("apps"); mw.AppDetail = "valorant-win64-shipping"; mw.Refresh(); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("Match socket: the game opened UDP port 61240")), "1.3: the game's page shows its match socket (" + lk + ")");
+                lock (fn.TcpRows) fn.TcpRows.RemoveAll(x => x.Pid == 2100);
+                mt = mt.AddSeconds(5); c.E.RefreshApps(); c.E.UpdateTargets(); mw.AppDetail = null; mw.Go("ping"); g = draw(1100);
+                Ok(g.Any(x => x.Contains("it's in a match (it opened UDP port 61240")), "1.3: no connection with it -> in a match, nothing to ping (" + lk + ")");
+                mw.CloseForReal(); c.E.Dispose();
+            }
+            var cc = new Controller(true);
+            Ok(cc.Command("open nowhere").Contains("app-history"), "pipe 1.3: open knows app-history");
+            cc.E.Dispose();
         }
 
         // ---------------- the pipe and status.json

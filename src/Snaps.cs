@@ -49,6 +49,13 @@ namespace HallowNet
                 // 1.2: ping history per game, the upload limit dialog, the connection report
                 mw.HistoryView = "games"; shot("history", "history-games"); narrow("history", "history-games");
                 mw.HistoryGame = "valorant-win64-shipping"; shot("history", "history-game"); narrow("history", "history-game"); mw.HistoryGame = null; mw.HistoryView = "day";
+                // 1.3: per-app history - on with made-up minutes, and off with nothing kept (the default); the delete question
+                mw.HistoryView = "apps"; shot("history", "history-apps"); narrow("history", "history-apps");
+                var keptApps = c.E.AppHistory.Minutes.ToList(); c.E.AppHistory.Minutes.Clear(); c.S.KeepAppHistory = false;
+                shot("history", "history-apps-off"); narrow("history", "history-apps-off");
+                c.E.AppHistory.Minutes.AddRange(keptApps); c.S.KeepAppHistory = true; mw.HistoryView = "day";
+                var del = Dialog.Build("Delete the per-app history?", "The busiest apps of 1310 minutes (7 apps) are removed from this PC. You can undo it until Hallow Net closes - after that it's gone for good.", "Delete", "Keep it");
+                Snap.Save(del, Path.Combine(into, "dialog-delete-apps.png"), del.Width, 0); del.Close();
                 var lim = LimitDialog.Build("OneDrive", "OneDrive.exe", 0, k => { });
                 Snap.Save(lim, Path.Combine(into, "dialog-limit.png"), lim.Width, 0); lim.Close();
                 var lim2 = LimitDialog.Build("OneDrive", "OneDrive.exe", 1024, k => { });
@@ -64,6 +71,20 @@ namespace HallowNet
                 c.E.RefreshApps();
                 shot("apps", "apps-no-helper");
                 shot("settings", "settings-helper-off");
+                // 1.3: no helper, and the game opens a new UDP port (its match socket) together with a new TCP connection: that one is
+                // pinged as the likely match server. Made-up rows in FakeNet's tables only.
+                var fn = (FakeNet)c.E.Net; var fp = (FakePinger)c.E.Pinger;
+                fp.Script["203.0.113.80"] = k => 41 + ((k * 7919) % 10) * 0.6;
+                var mt = When.AddSeconds(-120); c.E.Now = () => mt;
+                lock (fn.UdpRows) fn.UdpRows.Add(new UdpEp { Pid = 2100, Local = FakeNet.A("0.0.0.0"), LocalPort = 61240 });
+                lock (fn.TcpRows) fn.TcpRows.Add(new TcpConn { Pid = 2100, Local = FakeNet.A("192.168.1.42"), LocalPort = 50990, Remote = FakeNet.A("203.0.113.80"), RemotePort = 7090, State = 5 });
+                for (int i = 0; i <= 120; i++) { mt = When.AddSeconds(-120 + i); if (i % 5 == 0) c.E.RefreshApps(); c.E.UpdateTargets(); c.E.Pings.ProbeAll(); }
+                shot("ping", "ping-match"); narrow("ping", "ping-match");
+                mw.Go("apps"); mw.AppDetail = "valorant-win64-shipping"; shot("apps", "apps-detail-match"); mw.AppDetail = null;
+                // ...and when no connection opened with it: the Ping page says it's in a match but there's nothing to ping
+                lock (fn.TcpRows) fn.TcpRows.RemoveAll(x => x.LocalPort == 50990 || x.Pid == 2100);
+                mt = mt.AddSeconds(5); c.E.RefreshApps(); c.E.UpdateTargets();
+                shot("ping", "ping-match-none");
                 mw.CloseForReal();
             }
             Console.WriteLine("Snapshots in " + dir);
@@ -176,7 +197,34 @@ namespace HallowNet
             SeedGames(e.GameBook);
             c.S.Limits.Add(new AppLimit { Exe = "OneDrive.exe", Name = "OneDrive", KBps = 1024, SetAt = When.AddMinutes(-25).ToString("s"), BootAt = QosLimits.BootStamp() });
             ConnectionReport.Os = () => "Windows 11 (build 26100)";
+            // 1.3: per-app history switched on with 24 invented hours, and an account that's in Performance Log Users (made up)
+            c.S.KeepAppHistory = true; SeedApps(e.AppHistory, nowM);
+            TraceRights.GroupSids = () => new[] { "S-1-1-0", "S-1-5-32-545", TraceRights.PerformanceLogUsers };
             return c;
+        }
+
+        // 1.3: invented per-app minutes matching the invented day: browsing, music, the evening games with voice chat, Steam's big
+        // download in the afternoon, OneDrive's backups - the busiest 5 of each minute, like the real roll-up keeps
+        public static void SeedApps(AppHistoryBook book, long nowM)
+        {
+            var rnd = new Random(21); book.Minutes.Clear();
+            for (long m = nowM - AppHistoryBook.KeepMinutes + 1; m <= nowM; m++)
+            {
+                int ago = (int)(nowM - m); double hour = When.AddMinutes(-ago).TimeOfDay.TotalHours;
+                if (hour > 1.5 && hour < 7) continue;
+                bool gaming = ago < 95 && ago > 5 || (ago > 600 && ago < 680);
+                var l = new List<AppMinute>();
+                Action<string, string, double, double> add = (key, name, downKBps, upKBps) => { if (downKBps + upKBps > 0.5) l.Add(new AppMinute { Minute = m, Key = key, Name = name, In = (long)(downKBps * 1024 * 60), Out = (long)(upKBps * 1024 * 60) }); };
+                if (!gaming && hour > 9) add("firefox", "Firefox", 90 + 220 * rnd.NextDouble() * (rnd.NextDouble() < 0.2 ? 4 : 1), 8 + 10 * rnd.NextDouble());
+                if (hour > 10 && hour < 19) add("spotify", "Spotify", 20 + 4 * rnd.NextDouble(), 1);
+                if (gaming) { add("valorant-win64-shipping", "VALORANT", 48 + 14 * rnd.NextDouble(), 22 + 6 * rnd.NextDouble()); add("discord", "Discord", 28 + 8 * rnd.NextDouble(), 26 + 8 * rnd.NextDouble()); }
+                if (ago > 200 && ago < 240) add("steam", "Steam", 5000 + 400 * rnd.NextDouble(), 30);
+                else if (rnd.NextDouble() < 0.08) add("steam", "Steam", 30 * rnd.NextDouble(), 2);
+                if (m % 47 < 6) add("onedrive", "OneDrive", 4, 260 + 120 * rnd.NextDouble());
+                add("system", "System", 2 + 3 * rnd.NextDouble(), 1 + rnd.NextDouble());
+                if (rnd.NextDouble() < 0.3) add("svchost", "Host Process for Windows Services", 3 * rnd.NextDouble(), rnd.NextDouble());
+                book.Minutes.AddRange(l.OrderByDescending(x => x.Total).Take(AppHistoryBook.TopPerMinute));
+            }
         }
     }
 }

@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.3:** **Per-app history** (History > Per app, opt-in): with the helper on and "Keep a per-app history" switched on, the busiest 5 apps of every minute (bytes down / up) are kept for 24 hours - a chart of the day's top apps and a list with each app's totals and busiest minute; **off by default** because it stores app names, never sent anywhere or shown to other Hallow apps, **Delete history** asks first (undo until Hallow Net closes). **UDP game servers without the helper**: when a running game opens a new UDP port after it started (its match socket), the TCP connection that opened with it is pinged as the likely match server - labelled as a guess; if none opened, Hallow Net says the game is in a match and that the address can't be seen without the helper. Read-only - the same connection tables as the Apps page, nothing touches the game. **Performance Log Users**: Settings notes when your account is in that group (it may trace without the admin prompt) - detection only, the helper still asks through Windows.
+
 **What's new in 1.2:** **Ping history per game** (History > Per game): every time you play, the ping to the game's server is kept as a session - average, p95, jitter, loss, spikes and the worst reply - and each game shows its averages, a p95-per-session graph, its **worst times** (the worst hours of the day and the worst minutes) and every session; switch it off in Settings > Privacy, clear it (asks first, undo until Hallow Net closes). **Upload limits per app** (Apps > an app > Limit uploads): a Windows QoS policy for that one program, explained first, added only through Windows' own permission prompt, ending by itself when Windows restarts and removable any time in Settings - uploads only, because Windows can't slow down downloads without a driver. **Share a connection report** (More, or under a check's result): a plain-text summary you read first and then save or copy - no IP addresses, Wi-Fi names, user or PC names. Update notices now show patch versions in full (v1.4.1).
 
 **What's new in 1.1.1:** Cleaner wording: Hallow's own names on everyday screens; the parts that power it are listed under Settings > About
@@ -67,6 +69,25 @@ you switch it on and say yes at Windows' prompt.
    PC names or folders, and a last pass scrubs anything that looks like an IPv4 / IPv6 / MAC / e-mail address, a user folder, or your
    user / PC / Wi-Fi name anyway. Nothing is sent anywhere.
 
+10. **Per-app history** (1.3, History > Per app; More > Per-app history; pipe `open app-history`) - **opt-in** (Settings > Privacy >
+   *Keep a per-app history*, or the button on the page; off by default because it stores app names). While the helper runs, its bytes
+   per process are added up per app (exe name, an app's processes together) each minute and the **busiest 5 apps** of every minute are
+   kept for **24 hours** in `%LOCALAPPDATA%\HallowNet\apps.csv` (app name, readable name, bytes down, bytes up - no addresses, no paths).
+   The page shows the day's top 5 apps as lines (average KB/s per minute; gaps = not among the busiest that minute) and every app with
+   its download / upload totals and busiest minute. **Delete history...** asks first and can be undone until Hallow Net closes, then
+   it's gone. Switching it off stops recording; what's kept ages out after 24 hours. Never in status.json, the pipe or the report.
+11. **UDP game servers without the helper** (1.3) - Windows' UDP table only has the game's *local* ports, but it shows **when** a game
+   opens one. The game's UDP ports at the first look (game start, or Hallow Net start) are its start-up sockets; a port that appears
+   later and is still there at the next look is its **match socket**. The game's TCP connection to a public, non-web address that
+   **opened within 45 seconds** of it (not one it had at the start) is taken as the likely match server, closest in time first, and pinged
+   - shown as "a guess without the helper". If no connection opened with it, the Ping page says the game is in a match (UDP port N)
+   and that the address can't be seen without the helper - no address is invented. With the helper on, its real UDP view wins.
+   Read-only: only `GetExtendedUdpTable` / `GetExtendedTcpTable` (already read for Apps) - no handle to the game, nothing injected,
+   no packet to the game, nothing for anti-cheat to see.
+12. **Performance Log Users check** (1.3, Settings > Per-app bandwidth) - reads the enabled groups of your own sign-in token and, if it
+   has `S-1-5-32-559`, says that Windows may let this account start network traces without the admin prompt. Detection only: the
+   helper still always starts through UAC (see ROADMAP).
+
 ## How it measures
 
 The family rule is that Hallow apps run **without admin**. What Windows gives a normal user, and what it doesn't:
@@ -94,7 +115,8 @@ The family rule is that Hallow apps run **without admin**. What Windows gives a 
 - **The game's server:** while a game runs (same detection as Hallow Display / Mixer: an exe in a game library folder), its remote ends
   are ranked: with the helper, **the public address the game sends the most UDP to** (the match server; DNS / NTP / STUN ports and LAN
   addresses are skipped); without it, the game's established TCP connections to public addresses, non-web ports first - honestly labelled
-  "may be the match server, may be matchmaking", and HTTPS-only connections are labelled "probably a login or store server". Without the
+  "may be the match server, may be matchmaking", and HTTPS-only connections are labelled "probably a login or store server" (1.3: a
+  connection that opened together with the game's new UDP match socket comes first, labelled as a guess). Without the
   helper a UDP-only game shows "no server found" with the two ways out: switch on the helper, or pick an address in Apps > the game >
   Ping this.
 - **Honesty in Diagnose:** routers answer TTL-expired probes on a slow path, so a hop that looks slow or lossy only counts when the hops
@@ -136,13 +158,16 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   rules forbid starting the elevated helper); its parsing, totals, protocol and pipe were tested with made-up events in-process, and its
   ETW structs were checked as described above. Treat per-app bandwidth as **beta** until it has been run on a real game.
 - Note seen on the development PC: the account is a member of **Performance Log Users**, which may start ETW sessions without
-  elevation. Hallow Net 1.0 still goes through UAC (it doesn't rely on group membership); see ROADMAP.
+  elevation. Hallow Net still goes through UAC (it doesn't rely on group membership); 1.3 only *says* so in Settings when it sees the
+  group in your token. See ROADMAP.
 
 ## Privacy
 
 - Everything Hallow Net measures stays on this PC. History and Timeline are in `%LOCALAPPDATA%\HallowNet` (local, never roams); history
   is numbers per minute only - **no addresses, no names**. The Timeline has the words you see (it may name an app or game). The
-  per-game history (`games.csv`) has game names and ping numbers, never an address; switch it off in Settings > Privacy.
+  per-game history (`games.csv`) has game names and ping numbers, never an address; switch it off in Settings > Privacy. The per-app
+  history (`apps.csv`, 1.3) is **off unless you switch it on**; it has app names and byte counts per minute (24 hours), never an address,
+  and History > Per app can delete it.
 - Hallow Net never changes a network setting by itself. The one exception is an upload limit **you** add (a Windows QoS policy, through
   Windows' permission prompt, gone after a restart or when you remove it).
 - **Packets Hallow Net sends itself:** ICMP echoes to your router, your DNS server, the public target (1.1.1.1 unless you change it or
@@ -167,7 +192,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   |---|---|
   | `ping` | `ok {"app":"Net","version":"1.0","look":"dark"}` |
   | `status` | `ok <the same JSON as status.json>` |
-  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings\|games\|report]` | `ok` (1.2: `games` = History > Per game, `report` = the connection report) |
+  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings\|games\|report\|app-history]` | `ok` (1.2: `games` = History > Per game, `report` = the connection report; 1.3: `app-history` = History > Per app) |
   | `diagnose` | `ok {"started":true,"running":true,"seconds":20}` (`started` false if one is already running; the result shows in the window, status.json's `verdict` gets the word) |
   | `menu` / `invoke <id>` | Hub's tray menu: `open`, `diagnose`, `ping`, `settings` |
   | `quit` | `ok` (stops the helper, saves history, exits) |
@@ -197,7 +222,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   - `src\Setup.cs` - `Apps`: `new HallowApp { Name = "Net", Icon = "gauge-high", Desc = "What your connection is really doing: speeds per adapter, apps online, ping / jitter / loss to the game's server, and a one-click Wi-Fi vs internet vs game check - no admin" }`;
     repo `Dom428/hallow-net`; start with Windows = `"<exe>" --tray`.
   - `src\icons\net.png` for the catalogue. `Uninstall.cs`: besides `%APPDATA%\HallowNet`, remove **`%LOCALAPPDATA%\HallowNet`**
-    (history.csv, timeline.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
+    (history.csv, timeline.csv, games.csv, apps.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
     package's `Uninstall.ps1` does both). Setup must **never** start the helper or pre-approve it.
 - **Hallow Remote** - a small "Net" panel from `status` (ping, loss, down / up, verdict) and a "Run the check" button (`diagnose`; poll
   `status` until `diagnosing` is false, then show `verdict`). No addresses, Wi-Fi names or app names are available over the pipe, on
@@ -210,8 +235,8 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 238 checks, ~50 s
-HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report
+tests\NetTests.exe   # 297 checks, ~60 s
+HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
 ```
@@ -231,11 +256,20 @@ a fake clock, pipe / status contents (no IPs, SSIDs or app names), and every pag
 minutes / hours, games.csv round trip and pruning, clear + undo, switched off), upload limits (exe checks, refused names and Windows
 processes, the exact add / remove scripts, a fake runner for yes / no / failure / remove all, forgotten after a restart, --snap never
 runs anything, old and broken settings files), the report scrubber and a report from made-up data, the new screens, and update
-version text (1.4 / 1.4.1 / 1.4.0).
+version text (1.4 / 1.4.1 / 1.4.0). 1.3 adds: per-app history (top 5 per minute, processes added up, minute closing without frames,
+chart series, totals, 24 h pruning, apps.csv round trip and clean lines, delete + undo, off by default and in old settings files, the
+engine records only when switched on, never in status / report), the UDP match socket (start-up ports ignored, two looks needed,
+loopback / short-lived ports ignored, start-up / web / LAN / other apps' connections never picked, the 45 s window, closing, game
+switch, merging with the TCP and helper candidates, the engine pinging the guess and forgetting it when the game ends), the Performance
+Log Users check on made-up group lists (and that it never changes how the helper starts), and the new screens in light and dark.
 
 ## Honest limits
 
-- Without the helper there are **no per-app speeds** (Windows doesn't give them to normal users) and **UDP game servers can't be seen**.
+- Without the helper there are **no per-app speeds** (Windows doesn't give them to normal users) and **UDP game servers can't be seen**
+  directly - 1.3's match-socket guess only works when the game opens a TCP connection together with its match socket, and it can
+  be wrong (a matchmaking or voice server that connects at the same moment). It's labelled as a guess; the helper is the sure way.
+  Not yet seen on a real game (development never touches games): tested on made-up tables only.
+- Per-app history needs the helper (bytes per app come only from it); it keeps only the busiest 5 apps per minute.
 - ICMP isn't game traffic: some servers ignore ping, and some networks treat ICMP differently from UDP. Diagnose measures the path, not
   the game's own protocol.
 - Wi-Fi details need Windows' location permission for desktop apps on Windows 11 24H2+; without it Hallow Net shows only "Wi-Fi" + the

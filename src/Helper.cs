@@ -371,6 +371,24 @@ namespace HallowNet
         }
     }
 
+    // ======================================================================== 1.3: is there a no-prompt path? (detection only)
+    // Windows lets members of the built-in "Performance Log Users" group (S-1-5-32-559) start ETW sessions without being an
+    // administrator, so for them the helper wouldn't strictly need the UAC prompt. Hallow Net only LOOKS: it reads the groups in your own
+    // sign-in token (no admin, nothing changed, no trace started) and says so in Settings. The helper still always goes through Windows'
+    // prompt - a no-prompt path would be a separate, opt-in change (see ROADMAP).
+    public static class TraceRights
+    {
+        public const string PerformanceLogUsers = "S-1-5-32-559";
+        // the group SIDs of this process's token (enabled groups only - deny-only ones can't grant anything). Tests / --snap replace it.
+        public static Func<IEnumerable<string>> GroupSids = () =>
+        {
+            try { using (var id = System.Security.Principal.WindowsIdentity.GetCurrent()) return id.Groups == null ? new string[0] : id.Groups.Select(g => g.Value).ToArray(); }
+            catch { return new string[0]; }
+        };
+        public static bool IsMember(IEnumerable<string> sids) { return sids != null && sids.Any(s => string.Equals((s ?? "").Trim(), PerformanceLogUsers, StringComparison.OrdinalIgnoreCase)); }
+        public static bool CanTraceWithoutPrompt { get { try { return IsMember(GroupSids()); } catch { return false; } } }
+    }
+
     // ======================================================================== Hallow Net's side
     public static class HelperStates { public const string Off = "off", Asking = "asking", Waiting = "waiting", On = "on", Declined = "declined", Failed = "failed"; }
 

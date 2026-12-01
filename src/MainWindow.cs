@@ -28,7 +28,7 @@ namespace HallowNet
         bool closingForReal; int ticks; string helperSeen;
         public string AppDetail;            // the app whose remote ends are shown (key), null = the list
         public string AppSort = AppSorts.Connections;
-        public string HistoryView = "day";  // 1.2: "day" (the last 24 hours) or "games" (ping history per game)
+        public string HistoryView = "day";  // 1.2: "day" (the last 24 hours) or "games" (ping history per game); 1.3: "apps" (per-app history)
         public string HistoryGame;          // 1.2: the game whose sessions are shown (key), null = every game
         public string ReportText;           // 1.2: the report as shown (made when the page opens; Refresh makes it again)
         readonly Dictionary<string, string> rdns = new Dictionary<string, string>();
@@ -49,6 +49,7 @@ namespace HallowNet
         public void Go(string page)
         {
             if (page == "games") { page = "history"; HistoryView = "games"; HistoryGame = null; }   // 1.2: History > Per game
+            if (page == "app-history") { page = "history"; HistoryView = "apps"; }                      // 1.3: History > Per app
             if (Controller.PageIds.Contains(page) || page == "report") { if (page != Page) AppDetail = null; Page = page; if (page == "report") ReportText = null; }
             Refresh();
         }
@@ -130,6 +131,7 @@ namespace HallowNet
             var dg = MI(E.Diagnosing ? "Checking..." : "Diagnose now", "stethoscope", () => { E.StartDiagnosis(); Go("diagnose"); }); dg.IsEnabled = !E.Diagnosing; m.Items.Add(dg);
             m.Items.Add(new Separator());
             m.Items.Add(MI("Ping history per game", "gamepad", () => Go("games")));
+            m.Items.Add(MI("Per-app history", "chart-column", () => Go("app-history")));
             m.Items.Add(MI("Share a connection report", "copy", () => Go("report")));
             m.Items.Add(new Separator());
             m.Items.Add(MI("Open the history folder", "folder-open", () => c.OpenFolder(Paths.LocalDir)));
@@ -490,6 +492,8 @@ namespace HallowNet
             card.Children.Add(tools);
             if (c.LimitProblem != null) { var lp = Note(c.LimitProblem, "triangle-exclamation", true); lp.Margin = new Thickness(0, 0, 0, 10); card.Children.Add(lp); }
             var eps = r.Endpoints.Where(e => e.Remote != null && !Addr.IsLoopback(e.Remote)).OrderByDescending(e => e.DownBps + e.UpBps).ThenBy(e => e.Udp).ThenBy(e => e.Remote.ToString(), StringComparer.Ordinal).ToList();
+            var ms = E.UdpGuess.Match;
+            if (r.IsGame && !helperOn && ms != null) { var mn = Note("Match socket: the game opened UDP port " + ms.LocalPort + " at " + ms.Since.ToString("HH:mm", Inv) + ", after it started - that's usually the match. Windows doesn't say where it sends without the helper; " + (E.GameTarget != null && E.GameTarget.How == "match" ? "the connection that opened with it (" + E.GameTarget.Ip + ") is pinged as the likely match server." : "no connection opened with it, so there's no address to ping."), "gamepad", false); mn.Margin = new Thickness(0, 0, 0, 10); card.Children.Add(mn); }
             if (eps.Count == 0) card.Children.Add(Ui.Small(r.Udp > 0 && !helperOn ? "Only UDP ports - Windows' UDP table doesn't say who they talk to. With per-app bandwidth on, the helper sees UDP remote ends too." : "No remote ends right now."));
             foreach (var e in eps.Take(60))
             {
@@ -537,11 +541,17 @@ namespace HallowNet
             if (E.Pings.Get(TargetKeys.Game) == null)
             {
                 string why = !c.S.PingGame ? "Pinging the game's server is switched off in Settings." : E.GameKey == null ? "No game running. When one runs, Hallow Net finds the server it talks to and pings it here." :
-                    "A game is running, but no server could be found: " + (E.Helper.State == HelperStates.On ? "it has no connection to a public address right now." : "Windows' UDP table doesn't show remote addresses, and the game has no TCP connection to the internet. Switch on per-app bandwidth (the helper sees UDP), or pick an address in Apps > the game > Ping this.");
-                sp.Children.Add(Note(why, "gamepad", false));
+                    "A game is running, but no server could be found: " + (E.Helper.State == HelperStates.On ? "it has no connection to a public address right now." : MatchWords() + "Windows' UDP table doesn't show remote addresses, and the game has no TCP connection to the internet that could be its server. Switch on per-app bandwidth (the helper sees UDP), or pick an address in Apps > the game > Ping this.");
+                var wn = Note(why, "gamepad", false); wn.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(wn);
             }
             foreach (var s in list) sp.Children.Add(PingCard(s, 300));
             if (list.Count == 0) sp.Children.Add(Ui.Small("Nothing to ping - no connection."));
+        }
+        // 1.3: "It's in a match (UDP port 61240 since 21:38). " - when the game opened a match socket after it started (no helper)
+        string MatchWords()
+        {
+            var m = E.UdpGuess.Match;
+            return m == null ? "" : "it's in a match (it opened UDP port " + m.LocalPort + " at " + m.Since.ToString("HH:mm", Inv) + "), but ";
         }
         FrameworkElement PingCard(PingSeries s, int seconds)
         {
@@ -678,6 +688,7 @@ namespace HallowNet
         void HistoryPage(StackPanel sp)
         {
             if (HistoryView == "games") { GamesPage(sp); return; }
+            if (HistoryView == "apps") { AppHistoryPage(sp); return; }
             var folder = Ui.Ghost("Open the history folder", "%LOCALAPPDATA%\\HallowNet - history.csv and timeline.csv", () => c.OpenFolder(Paths.LocalDir));
             H1("History", "The last 24 hours, one point a minute: ping (95th percentile) and packet loss to the main target, and the average download / upload. Shaded = a game was running.", sp, folder);
             sp.Children.Add(HistoryTabs());
@@ -715,11 +726,11 @@ namespace HallowNet
             sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\history.csv): numbers per minute, no addresses, no names. Never sent anywhere."));
         }
 
-        // 1.2: History's two views - the last 24 hours, and ping per game
+        // 1.2: History's views - the last 24 hours, and ping per game; 1.3: per app
         FrameworkElement HistoryTabs()
         {
             var w = new WrapPanel { Margin = new Thickness(0, -6, 0, 14) };
-            foreach (var v in new[] { Tuple.Create("day", "Last 24 hours"), Tuple.Create("games", "Per game") })
+            foreach (var v in new[] { Tuple.Create("day", "Last 24 hours"), Tuple.Create("games", "Per game"), Tuple.Create("apps", "Per app") })
             {
                 var id = v.Item1;
                 var b = new ToggleButton { Content = v.Item2, Style = Ui.St("Pill"), IsChecked = HistoryView == id, Margin = new Thickness(0, 0, 4, 0) };
@@ -855,6 +866,88 @@ namespace HallowNet
         }
         static double[] Pad(double[] v, int n) { if (v.Length >= n) return v; var r = new double[n]; for (int i = 0; i < n; i++) r[i] = i < v.Length ? v[i] : double.NaN; return r; }
 
+        // ================================================================ 1.3: per-app history (opt-in)
+        static readonly string[] AppHues = { "#6EB6FF", "#F2A65A", "#B08CFF", "#4FD1C5", "#6ED28C" };
+        void AppHistoryPage(StackPanel sp)
+        {
+            var book = E.AppHistory; var totals = book.Totals(); bool on = c.S.KeepAppHistory;
+            Button action;
+            if (book.CanUndo) action = Ui.Ghost("Undo delete", "Bring back the per-app history you just deleted", () => { book.Undo(); c.SaveApps(); Refresh(); });
+            else { action = Ui.Ghost("Delete history...", "Remove the per-app history from this PC (asks first)", () => DeleteAppHistory()); action.IsEnabled = totals.Count > 0; }
+            H1("History", "Which apps used your connection the most over the last 24 hours, minute by minute - the busiest 5 apps of every minute, from the per-app helper's numbers.", sp, action);
+            sp.Children.Add(HistoryTabs());
+            if (!on && totals.Count == 0)
+            {
+                // off (the default): what it would keep, and the one action that switches it on
+                var off = new StackPanel(); off.Children.Add(Ui.Label("PER-APP HISTORY IS OFF"));
+                off.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8), Text = "Switch it on to keep, for every minute, how much the busiest 5 apps downloaded and uploaded - so you can see later what was using your connection while you played. It's off until you switch it on because it stores app names." });
+                foreach (var line in new[] {
+                    "Kept for 24 hours in apps.csv on this PC - app names and byte counts, no addresses. Never sent anywhere, never shown to other Hallow apps.",
+                    "Recorded only while per-app bandwidth (the helper) is on - Windows doesn't give bytes per app otherwise.",
+                    "Delete history removes it at any time (asks first); switching it off stops recording." })
+                    off.Children.Add(Bullet("lock", line, Ui.Res("Muted")));
+                var go = new Button { Content = "Keep a per-app history", Style = Ui.St("Accent"), Padding = new Thickness(18, 9, 18, 9), Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+                go.Click += (s, e) => { c.S.KeepAppHistory = true; c.S.Save(); Refresh(); };
+                off.Children.Add(go);
+                sp.Children.Add(Ui.Card(off));
+                return;
+            }
+            if (!on) { var n = Note("Per-app history is switched off in Settings > Privacy - nothing new is recorded. What's below stays until it's 24 hours old or you delete it.", "circle-info", false); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
+            else if (E.Helper.State != HelperStates.On) { var n = Note("Per-app bandwidth (the helper) is off, so nothing new is recorded right now - switch it on in Settings.", "circle-info", false); n.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(n); }
+            if (totals.Count == 0)
+            {
+                sp.Children.Add(Ui.Card(Ui.Small("Nothing recorded yet. With the helper on, the busiest apps show up here a minute at a time.")));
+                return;
+            }
+            // the chart: the 5 busiest apps of the day, average KB/s (down + up) per minute; gaps = not among the busiest 5 that minute
+            long nowM = HistoryBook.MinuteOf(Now().ToUniversalTime()); int n24 = AppHistoryBook.KeepMinutes;
+            var top = totals.Take(AppHues.Length).ToList();
+            var s1 = new StackPanel(); s1.Children.Add(Ui.Label("DOWNLOAD + UPLOAD PER APP (AVERAGE PER MINUTE)"));
+            var g = new Graph { Height = 150, Points = n24, MinMax = 50, Format = v => v >= 1024 ? (v / 1024).ToString("0.#", Inv) + " MB/s" : Math.Round(v).ToString(Inv) + " KB/s", LeftLabel = "24 h ago", RightLabel = "now" };
+            for (int i = 0; i < top.Count; i++) g.Series.Add(new GraphSeries { Values = book.Series(top[i].Key, nowM, n24), Stroke = Pal.B(AppHues[i]), Thickness = 1.3, Name = top[i].Name });
+            s1.Children.Add(g);
+            s1.Children.Add(Wrap((Panel)Legend(top.Select((t, i) => Tuple.Create(t.Name, (Brush)Pal.B(AppHues[i]))).ToArray())));
+            sp.Children.Add(Ui.Card(s1));
+            // the list: every app that was among the busiest, busiest first
+            var list = new StackPanel(); list.Children.Add(Ui.Label("THE LAST 24 HOURS"));
+            var head = AppHistGrid(); AddCell(head, 1, "App", true); AddCell(head, 2, "Downloaded", true); AddCell(head, 3, "Uploaded", true); AddCell(head, 4, "Busiest minute", true);
+            head.Margin = new Thickness(0, 0, 0, 6); list.Children.Add(head);
+            foreach (var t in totals.Take(40))
+            {
+                var row = AppHistGrid(); row.Margin = new Thickness(0, 5, 0, 5);
+                row.Children.Add(Letter(t.Key, t.Name));
+                var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                name.Children.Add(new TextBlock { Text = t.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                name.Children.Add(new TextBlock { Text = "among the busiest for " + GameHistoryBook.Duration(t.Minutes), FontSize = 11, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis });
+                Grid.SetColumn(name, 1); row.Children.Add(name);
+                AddCell(row, 2, Engine.Bytes(t.In), false); AddCell(row, 3, Engine.Bytes(t.Out), false);
+                AddCell(row, 4, t.Busiest == null ? "-" : Engine.Speed(t.Busiest.Total / 60.0 / 1024) + " at " + t.Busiest.Local.ToString("HH:mm", Inv), false);
+                list.Children.Add(row);
+            }
+            sp.Children.Add(Ui.Card(list));
+            sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\apps.csv): app names and bytes per minute for the busiest 5 apps, kept 24 hours - no addresses. Never sent anywhere or shared with other Hallow apps. Totals count only the minutes an app was among the busiest 5."));
+        }
+        // the legend's items in a WrapPanel, so five app names fit a narrow window
+        static FrameworkElement Wrap(Panel legend)
+        {
+            var w = new WrapPanel { Margin = legend.Margin };
+            var kids = legend.Children.Cast<UIElement>().ToList(); legend.Children.Clear();
+            for (int i = 0; i + 1 < kids.Count; i += 2) { var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 2) }; pair.Children.Add(kids[i]); pair.Children.Add(kids[i + 1]); w.Children.Add(pair); }
+            return w;
+        }
+        static Grid AppHistGrid()
+        {
+            var g = new Grid();
+            foreach (var w in new[] { 34.0, 0, 110, 110, 160 }) g.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
+            return g;
+        }
+        void DeleteAppHistory()
+        {
+            var mins = E.AppHistory.MinuteCount; var apps = E.AppHistory.Totals().Count;
+            if (!Dialog.Ask(this, "Delete the per-app history?", "The busiest apps of " + mins + (mins == 1 ? " minute" : " minutes") + " (" + apps + (apps == 1 ? " app" : " apps") + ") are removed from this PC. You can undo it until Hallow Net closes - after that it's gone for good.", "Delete", "Keep it")) return;
+            E.AppHistory.Clear(); c.SaveApps(); Refresh();
+        }
+
         // ================================================================ 1.2: upload limits
         void AskLimit(string name, string exe)
         {
@@ -923,6 +1016,7 @@ namespace HallowNet
                 hp.Children.Add(bt);
             }
             if (E.Helper.Problem != null) hp.Children.Add(Note(E.Helper.Problem, "triangle-exclamation", true));
+            if (TraceRights.CanTraceWithoutPrompt) hp.Children.Add(Note("Your Windows account is in the Performance Log Users group, which Windows allows to start network traces without the admin prompt. Hallow Net only notes this for now: the helper still starts through Windows' prompt.", "circle-info", false));
             if (c.S.Helper == HelperModes.AtStart) hp.Children.Add(Ui.Small("At start, Hallow Net waits until no game or full-screen app is running before Windows asks - the prompt would pull you out of a game."));
             sp.Children.Add(Ui.Card(hp));
 
@@ -938,7 +1032,7 @@ namespace HallowNet
             var def = Ui.Ghost("Use 1.1.1.1", "A fast public DNS server (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(box); row.Children.Add(saveT); row.Children.Add(def); pt.Children.Add(row);
             pt.Children.Add(Ui.Switch("Ping the game's server while a game runs", c.S.PingGame, on => { c.S.PingGame = on; c.S.Save(); E.UpdateTargets(); }));
-            pt.Children.Add(Ui.Small("How the game's server is found: with the helper on, the address the game sends the most UDP traffic to (that's the match). Without it, the game's TCP connections - which can be a login or matchmaking server - or an address you pick in Apps > the game > Ping this."));
+            pt.Children.Add(Ui.Small("How the game's server is found: with the helper on, the address the game sends the most UDP traffic to (that's the match). Without it, the game's TCP connections: the one that opened together with the game's match socket (a new UDP port) first, else any - which can be a login or matchmaking server - or an address you pick in Apps > the game > Ping this."));
             if (c.S.CustomTarget != null) { var ct = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; ct.Children.Add(new TextBlock { Text = "Your pick: " + c.S.CustomTarget + "  ", VerticalAlignment = VerticalAlignment.Center }); ct.Children.Add(Ui.Ghost("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); })); pt.Children.Add(ct); }
             sp.Children.Add(Ui.Card(pt));
 
@@ -1003,8 +1097,10 @@ namespace HallowNet
             pv.Children.Add(Ui.Small("Off: the Overview says \"Wi-Fi\" (handy for screenshots and streams). The name is never saved or shared either way."));
             pv.Children.Add(Ui.Switch("Keep a ping history per game", c.S.KeepGameHistory, on => { c.S.KeepGameHistory = on; c.S.Save(); }));
             pv.Children.Add(Ui.Small("History > Per game: the ping to each game's server, session by session (games.csv on this PC - game names and numbers, no addresses)."));
+            pv.Children.Add(Ui.Switch("Keep a per-app history (stores app names)", c.S.KeepAppHistory, on => { c.S.KeepAppHistory = on; c.S.Save(); }));
+            pv.Children.Add(Ui.Small("History > Per app: the busiest 5 apps of every minute while the helper is on, kept 24 hours (apps.csv on this PC - app names and bytes, no addresses). Off unless you switch it on; delete it any time on that page."));
             foreach (var line in new[] {
-                "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names; the per-game history adds game names.",
+                "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names; the per-game history adds game names, and the per-app history (if you switch it on) app names.",
                 "Other Hallow apps only see numbers (ping, loss, speeds, whether the helper is on) - never an address, a network name or an app name.",
                 "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn ? c.S.PublicTarget : "off") + ") and the game's server - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
                 pv.Children.Add(Bullet("lock", line, Ui.Res("Muted")));

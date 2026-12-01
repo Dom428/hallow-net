@@ -35,13 +35,15 @@ namespace HallowNet
     public class GameTarget
     {
         public IPAddress Ip; public int Port; public bool Udp; public string How; public double Score;
-        // How: "udp" (the helper saw the game's UDP traffic - the match server), "tcp" (a TCP connection that isn't web), "web" (only
+        // How: "udp" (the helper saw the game's UDP traffic - the match server), "match" (1.3, no helper: a TCP connection that opened
+        // together with the game's UDP match socket - see UdpWatch), "tcp" (a TCP connection that isn't web), "web" (only
         // HTTPS connections - probably a login / store server), "you" (you picked it)
         public string Describe()
         {
             switch (How)
             {
                 case "udp": return "the server the game sends most UDP traffic to (seen by the helper)";
+                case "match": return "a guess without the helper: the game's connection that opened together with its match socket (UDP) - likely the match server";
                 case "tcp": return "the game's TCP connection (may be the match server, may be matchmaking)";
                 case "web": return "only web connections found - probably a login or store server, not the match server";
                 case "you": return "the address you picked";

@@ -1,9 +1,17 @@
-HALLOW NET 1.2 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.3 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.3
+- Per-app history (History > Per app): which apps used your connection most, minute by minute, for the last 24 hours - the
+  busiest 5 apps of every minute, as a chart and a list. OFF unless you switch it on (it stores app names); needs per-app
+  bandwidth (the helper). Kept on this PC only; "Delete history" asks first and can be undone until Hallow Net closes.
+- UDP game servers without the helper: when a game opens its match socket, the connection that opened with it is pinged as the
+  likely match server (shown as a guess). Read-only - nothing touches the game.
+- Settings notes when your account is in Windows' Performance Log Users group (detection only; the helper still asks Windows).
 
 WHAT'S NEW IN 1.2
 - Ping history per game (History > Per game): average, p95, loss and the worst session for every game you play, the worst

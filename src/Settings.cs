@@ -21,6 +21,7 @@ namespace HallowNet
         public static string LocalDir { get { return TestDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HallowNet"); } }
         public static string HistoryFile { get { return Path.Combine(LocalDir, "history.csv"); } }
         public static string GamesFile { get { return Path.Combine(LocalDir, "games.csv"); } }   // 1.2: ping history per game
+        public static string AppsFile { get { return Path.Combine(LocalDir, "apps.csv"); } }     // 1.3: per-app history (opt-in)
         // another Hallow app's data folder (its status.json). Test mode: <testdir>\siblings\<folder>
         public static string Sibling(string folder)
         {
@@ -57,6 +58,7 @@ namespace HallowNet
         // ---- what's shown
         [DataMember] public bool ShowNetworkName;               // the Wi-Fi network's name (SSID) - hidden unless you tick it
         [DataMember] public bool KeepGameHistory = true;        // 1.2: ping history per game (games.csv, local only)
+        [DataMember] public bool KeepAppHistory;                // 1.3: per-app history (apps.csv, local only) - off unless you switch it on (it keeps app names)
         // ---- 1.2: upload limits Hallow Net added as Windows QoS policies (ActiveStore - they end when Windows restarts)
         [DataMember] public List<AppLimit> Limits = new List<AppLimit>();
         // ---- alerts
@@ -73,7 +75,7 @@ namespace HallowNet
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; KeepGameHistory = true; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; KeepGameHistory = true; KeepAppHistory = false; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
 
         public void Fix()
         {
