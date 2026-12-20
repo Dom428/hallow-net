@@ -44,6 +44,7 @@ namespace HallowNet.Tests
                 RealPingLoopback();
                 Classifier_();
                 DiagnosisRuns();
+                LoadChecks();
                 GamePicking();
                 TablesAndWifi();
                 HelperParsing();
@@ -63,6 +64,7 @@ namespace HallowNet.Tests
                 Pages();
                 NewPages();
                 Pages13();
+                Pages14();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -232,6 +234,79 @@ namespace HallowNet.Tests
             Ok(p.Log.All(l => !l.Contains(" from ")), "no source-bound probes without a VPN");
             var pv = FakePinger.Scenario("vpn"); var dv = new DiagnosisRun { Pinger = pv, Fast = true, Seconds = 2, Gateway = A("192.168.1.1"), PublicTarget = A("1.1.1.1"), VpnOn = true, OutsideSource = A("192.168.1.42") }; dv.Run();
             Ok(pv.Log.Any(l => l.Contains("from 192.168.1.42")), "with the VPN: the public target is also pinged from the physical adapter's address");
+        }
+
+        // ---------------- 1.4: check under load (bufferbloat) on scripted pings and a fake receive counter - no network, no download
+        static void LoadChecks()
+        {
+            Ok(LoadGrades.Of(0) == "A" && LoadGrades.Of(4.9) == "A" && LoadGrades.Of(5) == "B" && LoadGrades.Of(29.9) == "B" && LoadGrades.Of(30) == "C" && LoadGrades.Of(59.9) == "C"
+                && LoadGrades.Of(60) == "D" && LoadGrades.Of(199) == "D" && LoadGrades.Of(200) == "F" && LoadGrades.Of(900) == "F" && LoadGrades.Of(double.NaN) == null, "1.4 load: grades A <5, B <30, C <60, D <200, F 200+ ms");
+            var good = Snaps.LoadCheck("good"); var g = good.Result;
+            Ok(g != null && good.Progress == 100 && g.Grade == "A" && g.Where == LoadWhere.None && !g.NoLoad && !g.ReusedIdle && g.RiseMs < 5 && Near(g.AvgDownKBps, 6350, 200), "1.4 load: barely moves -> A, no verdict on where (" + (g == null ? "-" : g.Grade + ", +" + g.RiseMs.ToString("0.0", CultureInfo.InvariantCulture) + " ms, " + Math.Round(g.AvgDownKBps) + " KB/s") + ")");
+            Ok(g.IdleRouter.S.Sent == 40 && g.IdlePublic.S.Sent == 40 && g.LoadedPublic.S.Sent == 60 && g.LoadedRouter.S.Sent == 60, "1.4 load: 20 s idle and 30 s loaded, twice a second, router and public target");
+            var line = Snaps.LoadCheck("line").Result;
+            Ok(line.Grade == "C" && line.Where == LoadWhere.Line && line.RiseMs >= 30 && line.RouterRiseMs < 5 && line.Text.Contains("internet line") && line.Title.StartsWith("Grade C: ping rises"), "1.4 load: the router stays quick, the public target rises -> the internet line (" + line.Grade + ", +" + Math.Round(line.RiseMs) + " ms)");
+            var home = Snaps.LoadCheck("home").Result;
+            Ok(home.Where == LoadWhere.Home && home.RouterRiseMs >= 0.5 * home.RiseMs && home.Text.Contains("Wi-Fi"), "1.4 load: the router itself rises -> at home (the Wi-Fi) (" + home.Grade + ", router +" + Math.Round(home.RouterRiseMs) + " ms of +" + Math.Round(home.RiseMs) + ")");
+            var bloat = Snaps.LoadCheck("bloat").Result;
+            Ok(bloat.Grade == "F" && !bloat.MostLost && bloat.RiseMs >= 200 && bloat.Where == LoadWhere.Line, "1.4 load: a 200+ ms rise -> F");
+            var lossy = Snaps.LoadCheck("lossy").Result;
+            Ok(lossy.Grade == "D" && Near(lossy.LoadedPublic.S.LossPct, 20, 0.1) && !double.IsNaN(lossy.LoadedPublic.S.P50) && lossy.Text.Contains("of pings were lost"), "1.4 load: lost pings under load - the median uses the replies, the loss is said (" + lossy.Grade + ")");
+            var lost = Snaps.LoadCheck("lost").Result;
+            Ok(lost.Grade == "F" && lost.MostLost && lost.Where == LoadWhere.Line && lost.Title == "Grade F: most pings were lost under load", "1.4 load: most pings time out under load -> F, router fine -> the line");
+            var none = Snaps.LoadCheck("none").Result;
+            Ok(none.NoLoad && none.Grade == null && none.Title == "No download was running, so this can't tell" && LoadClassifier.Short(none) == "no download was running", "1.4 load: low traffic while loaded -> can't tell, no grade");
+            // the receive counter can't be read -> no download seen
+            var p1 = new FakePinger(); p1.Script["192.168.1.1"] = k => 3; p1.Script["1.1.1.1"] = k => 15;
+            var r1 = new LoadCheckRun { Pinger = p1, Traffic = new FakeTraffic { Broken = true }, Fast = true, Router = A("192.168.1.1"), Public = A("1.1.1.1"), IdleSeconds = 2, LoadSeconds = 2 }; r1.Run();
+            Ok(r1.Result.NoLoad && double.IsNaN(r1.Result.AvgDownKBps) && r1.Result.Text.Contains("couldn't be read"), "1.4 load: no counter -> can't tell, says why");
+            // nothing answers even idle (every ping times out)
+            var p2 = new FakePinger();
+            var r2 = new LoadCheckRun { Pinger = p2, Traffic = new FakeTraffic { KBpsAt = k => 5000 }, Fast = true, Router = A("192.168.1.1"), Public = A("1.1.1.1"), IdleSeconds = 2, LoadSeconds = 2 }; r2.Run();
+            Ok(r2.Result.Grade == null && r2.Result.Title == "Nothing answered when idle" && r2.Progress == 100, "1.4 load: every ping times out -> nothing to compare, no grade");
+            // the public target is off: graded on the router, and the queue is at home
+            var p3 = new FakePinger(); LoadCheckRun r3 = null; p3.Script["192.168.1.1"] = k => r3.Loaded ? 45 : 3;
+            r3 = new LoadCheckRun { Pinger = p3, Traffic = new FakeTraffic { KBpsAt = k => 5000 }, Fast = true, Router = A("192.168.1.1"), IdleSeconds = 2, LoadSeconds = 2 }; r3.Run();
+            Ok(r3.Result.Grade == "C" && r3.Result.Where == LoadWhere.Home && Near(r3.Result.RiseMs, 42, 0.01), "1.4 load: no public target -> the router's rise is graded (" + r3.Result.Grade + ")");
+            // the idle readings handed in (the quiet window from the always-on pings): no idle pings, straight to the loaded part
+            var p4 = new FakePinger(); p4.Script["192.168.1.1"] = k => 4; p4.Script["1.1.1.1"] = k => 40;
+            var r4 = new LoadCheckRun { Pinger = p4, Traffic = new FakeTraffic { KBpsAt = k => 3000 }, Fast = true, Router = A("192.168.1.1"), Public = A("1.1.1.1"),
+                ReuseRouter = Enumerable.Repeat(3.0, 20).ToList(), ReusePublic = Enumerable.Repeat(16.0, 18).Concat(new[] { double.NaN, double.NaN }).ToList() }; r4.Run();
+            Ok(r4.Result.ReusedIdle && p4.Log.Count == 120 && r4.Result.Grade == "B" && Near(r4.Result.RiseMs, 24, 0.01) && r4.Result.Where == LoadWhere.Line && r4.Result.Lines.Any(x => x.StartsWith("Idle readings: the last quiet 20 seconds")), "1.4 load: reused idle readings -> only the 30 loaded seconds are pinged (" + p4.Log.Count + " pings, " + r4.Result.Grade + ")");
+            // the direct classifier: the 50% rule between home and the line
+            Func<double, double, HopStats> hs = (ms, n) => HopStats.Of("x", "x", A("1.1.1.1"), Enumerable.Repeat(ms, (int)n).ToList());
+            var c1 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(22, 20), hs(55, 20), 4000, 5000, 10, false, false);
+            var c2 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(19, 20), hs(55, 20), 4000, 5000, 10, false, false);
+            Ok(c1.Where == LoadWhere.Home && c2.Where == LoadWhere.Line && c1.Text.Contains("home network"), "1.4 load: router rise 20 of 40 -> home; 17 of 40 -> the line");
+            var c3 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(4, 20), hs(55, 20), 4000, 5000, 4000, false, false);
+            Ok(c3.BusyIdle && c3.Text.Contains("already downloading"), "1.4 load: a download already running during the idle part is pointed out");
+            // the quiet window in the per-second download readings
+            var now = new DateTime(2026, 12, 20, 20, 0, 0);
+            var quiet = Enumerable.Repeat(50.0, 30).Concat(Enumerable.Repeat(6000.0, 10)).ToArray();
+            var end = IdleWindow.Find(quiet, now, 20, LoadGrades.QuietKBps);
+            Ok(end.HasValue && end.Value == now.AddSeconds(-10), "1.4 load: the last quiet 20 seconds end where the download started");
+            Ok(IdleWindow.Find(Enumerable.Repeat(6000.0, 300).ToArray(), now, 20, 200) == null && IdleWindow.Find(Enumerable.Repeat(50.0, 19).ToArray(), now, 20, 200) == null
+                && IdleWindow.Find(Enumerable.Repeat(50.0, 15).Concat(new[] { double.NaN }).Concat(Enumerable.Repeat(50.0, 15)).ToArray(), now, 20, 200) == null, "1.4 load: no quiet window (busy, too short, a missing reading) -> measure idle");
+            var samples = Enumerable.Range(0, 60).Select(i => new PingSample { T = now.AddSeconds(-59 + i), Ms = i }).ToList();
+            var took = IdleWindow.Take(samples, now.AddSeconds(-10), 20);
+            Ok(took.Count == 20 && took.First() == 30 && took.Last() == 49, "1.4 load: the window's pings are taken from the always-on series");
+            // from the engine: quiet for a while, then the user's download - the quiet pings are reused, the result goes on the Timeline
+            var t = new DateTime(2026, 12, 20, 20, 0, 0); FakeNet net; FakeProcesses procs;
+            var fp = FakePinger.Scenario("good");
+            var e = NewEngine(out net, out procs, () => t, fp); e.Games.Extra = () => new string[0];
+            net.List[0].DownKBps = 40;
+            for (int i = 0; i < 40; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            net.List[0].DownKBps = 6000;
+            for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            e.FastLoad = true; e.Traffic = new FakeTraffic { KBpsAt = k => 6000 };
+            fp.Script["1.1.1.1"] = k => 15 + (e.Load != null && e.Load.Loaded ? 70 : 0) + (k % 3);
+            Ok(e.StartLoadCheck(true) && e.Load.Reusing && e.LastLoad != null && e.LastLoad.ReusedIdle && e.LastLoad.Grade == "D" && e.LastLoad.Where == LoadWhere.Line, "1.4 engine: the quiet seconds before the download are reused (" + (e.LastLoad == null ? "-" : e.LastLoad.Grade + ", " + e.LastLoad.Title) + ")");
+            Ok(e.Alerts.List().Any(x => x.Kind == EventKinds.Diag && x.Text.StartsWith("Check under load: grade D")) && e.LoadList().Count == 1, "1.4 engine: the result is on the Timeline and in the session's list");
+            for (int i = 0; i < 300; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            Ok(e.StartLoadCheck(true) && !e.Load.Reusing && e.LastLoad.BusyIdle && e.LoadList().Count == 2, "1.4 engine: downloading the whole time -> measures idle first and says the download was already running");
+            e.Traffic = new FakeTraffic { KBpsAt = k => 10 };
+            Ok(e.StartLoadCheck(true) && e.LastLoad.NoLoad && e.Alerts.List().Any(x => x.Text == "Check under load: No download was running, so this can't tell."), "1.4 engine: no download -> says so on the Timeline");
+            e.Dispose();
         }
 
         // ---------------- the game's server from made-up tables
@@ -889,6 +964,36 @@ namespace HallowNet.Tests
             var cc = new Controller(true);
             Ok(cc.Command("open nowhere").Contains("app-history"), "pipe 1.3: open knows app-history");
             cc.E.Dispose();
+        }
+
+        // ---------------- 1.4: the check under load on the Diagnose page (made-up results, like --snap)
+        static void Pages14()
+        {
+            foreach (var light in new[] { false, true })
+            {
+                Look.IsLight = light; Program.LoadTheme(Application.Current);
+                var c = Snaps.Seeded(); var mw = new MainWindow(c); var lk = light ? "light" : "dark";
+                Func<double, List<string>> draw = width =>
+                {
+                    var content = (UIElement)mw.Content; mw.Content = null; var host = new System.Windows.Controls.Border { Width = width, Child = content };
+                    host.Measure(new Size(width, double.PositiveInfinity)); host.Arrange(new Rect(host.DesiredSize));
+                    var tx = Texts(host); mw.Content = host.Child; host.Child = null; return tx;
+                };
+                mw.Go("diagnose"); var g = draw(1100);
+                Ok(g.Contains("UNDER LOAD (BUFFERBLOAT)") && g.Contains("Check under load") && !g.Contains("IDLE MEDIAN") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.4: the Diagnose page offers the check under load (" + lk + ")");
+                var early = Snaps.LoadCheck("good").Result; early.When = Snaps.When.AddMinutes(-30); lock (c.E.LoadHistory) c.E.LoadHistory.Add(early);
+                var lr = Snaps.LoadCheck("line"); c.E.Load = lr; c.E.LastLoad = lr.Result; lock (c.E.LoadHistory) c.E.LoadHistory.Add(lr.Result);
+                mw.Refresh(); g = draw(1100);
+                Ok(g.Contains("IDLE MEDIAN") && g.Contains("LOADED MEDIAN") && g.Contains("RISE") && g.Contains("C") && g.Contains(lr.Result.Title) && g.Any(x => x.Contains("internet line")) && g.Contains("EARLIER CHECKS UNDER LOAD") && g.Any(x => x.Contains("grade A")), "1.4: a finished check: idle / loaded medians, the rise, the grade, where, earlier checks (" + lk + ")");
+                g = draw(900);
+                Ok(g.Contains("IDLE MEDIAN") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.4: the result at the narrowest window (" + lk + ")");
+                var nr = Snaps.LoadCheck("none"); c.E.Load = nr; c.E.LastLoad = nr.Result; mw.Refresh(); g = draw(1100);
+                Ok(g.Contains("No download was running, so this can't tell") && !g.Contains("IDLE MEDIAN"), "1.4: no download -> says it can't tell, no numbers tiles (" + lk + ")");
+                c.E.Load = new LoadCheckRun { Progress = 50, Loaded = true, Step = "Under load - start your download now if it isn't running (30 seconds)" }; mw.Refresh(); g = draw(1100);
+                Ok(g.Contains("Checking...") && g.Any(x => x.StartsWith("Under load - start your download now")) && g.Any(x => x == "Checking under load - 50%"), "1.4: a check in progress shows its step and progress (" + lk + ")");
+                Ok(!c.E.StartDiagnosis() && !c.E.StartLoadCheck(), "1.4: no second check while one runs");
+                mw.CloseForReal(); c.E.Dispose();
+            }
         }
 
         // ---------------- the pipe and status.json

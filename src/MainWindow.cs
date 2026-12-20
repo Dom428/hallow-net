@@ -155,6 +155,14 @@ namespace HallowNet
                 DockPanel.SetDock(track, Dock.Left); statusLeft.Children.Add(track);
                 statusLeft.Children.Add(StatusText("Checking your connection - " + d.Progress + "%"));
             }
+            else if (E.LoadChecking && E.Load != null)
+            {
+                var ld = E.Load;
+                var track = new Border { Width = 90, Height = 4, CornerRadius = new CornerRadius(2), Background = Ui.Res("PanelHi"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+                track.Child = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(3, 0.9 * ld.Progress) };
+                DockPanel.SetDock(track, Dock.Left); statusLeft.Children.Add(track);
+                statusLeft.Children.Add(StatusText("Checking under load - " + ld.Progress + "%"));
+            }
             else
             {
                 var parts = new List<string>();
@@ -597,7 +605,7 @@ namespace HallowNet
             H1("Is it my Wi-Fi, my internet or the game?", "One click, 20 seconds: your router, your ISP's first router, the public target and the game's server are pinged side by side, and Hallow Net says where the trouble starts.", sp);
             var d = E.Diag; var running = E.Diagnosing;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
-            var b = new Button { Content = running ? "Checking..." : E.LastVerdict == null ? "Run the check" : "Run it again", Style = Ui.St("Accent"), Padding = new Thickness(18, 9, 18, 9), IsEnabled = !running };
+            var b = new Button { Content = running ? "Checking..." : E.LastVerdict == null ? "Run the check" : "Run it again", Style = Ui.St("Accent"), Padding = new Thickness(18, 9, 18, 9), IsEnabled = !running && !E.LoadChecking };
             b.Click += (s, e) => { E.StartDiagnosis(); Refresh(); };
             row.Children.Add(b);
             if (running && d != null)
@@ -619,6 +627,86 @@ namespace HallowNet
                 var share = Ui.Ghost("Share a connection report", "A plain-text summary with no addresses or names - for a support chat or a forum", () => Go("report")); share.HorizontalAlignment = HorizontalAlignment.Left; share.Margin = new Thickness(-10, -4, 0, 0);
                 sp.Children.Add(share);
             }
+            LoadSection(sp);
+        }
+
+        // 1.4: check under load (bufferbloat) - the user's own download, never one Hallow Net starts
+        void LoadSection(StackPanel sp)
+        {
+            var card = new StackPanel();
+            card.Children.Add(Ui.Label("UNDER LOAD (BUFFERBLOAT)"));
+            card.Children.Add(new TextBlock { Text = "Does ping rise when something downloads?", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap });
+            var how = Ui.Small("Start a big download yourself - a Steam update or a game install - then click Check under load. Hallow Net uses the last quiet 20 seconds from before it (or measures 20 seconds first: keep the download paused until it says go), then pings your router and the public target for 30 seconds while it runs. No speed-test server, and Hallow Net never downloads anything itself.");
+            how.MaxWidth = 780; how.HorizontalAlignment = HorizontalAlignment.Left; how.Margin = new Thickness(0, 0, 0, 12); card.Children.Add(how);
+            var ld = E.Load; var running = E.LoadChecking;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+            var b = new Button { Content = running ? "Checking..." : "Check under load", Style = Ui.St("Btn"), Padding = new Thickness(14, 7, 14, 7), IsEnabled = !running && !E.Diagnosing };
+            b.Click += (s, e) => { E.StartLoadCheck(); Refresh(); };
+            row.Children.Add(b);
+            if (running && ld != null)
+            {
+                var prog = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+                var track = new Border { Width = 260, Height = 6, CornerRadius = new CornerRadius(3), Background = Ui.Res("PanelHi"), HorizontalAlignment = HorizontalAlignment.Left };
+                track.Child = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(4, 2.6 * ld.Progress) };
+                prog.Children.Add(track);
+                var st = Ui.Small(ld.Step + " - " + ld.Progress + "%"); st.Margin = new Thickness(0, 5, 0, 0); prog.Children.Add(st);
+                row.Children.Add(prog);
+            }
+            else row.Children.Add(new TextBlock { Text = "about 30 seconds (50 if it has to measure idle first)", Foreground = Ui.Res("Muted"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) });
+            card.Children.Add(row);
+            var r = E.LastLoad;
+            if (r != null && !running) card.Children.Add(LoadResultView(r));
+            var earlier = E.LoadList(); if (earlier.Count > 0 && earlier[earlier.Count - 1] == r) earlier.RemoveAt(earlier.Count - 1);
+            if (earlier.Count > 0)
+            {
+                var past = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
+                past.Children.Add(Ui.Label("EARLIER CHECKS UNDER LOAD"));
+                earlier.Reverse();
+                foreach (var x in earlier) past.Children.Add(Bullet("chevron-right", (x.When.Year > 2000 ? x.When.ToString("HH:mm", Inv) + "   " : "") + LoadClassifier.Short(x), Ui.Res("Muted")));
+                card.Children.Add(past);
+            }
+            var cardEl = Ui.Card(card); cardEl.Margin = new Thickness(0, 18, 0, 0);
+            sp.Children.Add(cardEl);
+        }
+        FrameworkElement LoadResultView(LoadResult r)
+        {
+            var box = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+            box.Children.Add(Ui.Label("RESULT" + (r.When.Year > 2000 ? " · " + r.When.ToString("HH:mm", Inv) : "")));
+            Brush col = r.Grade == "A" || r.Grade == "B" ? Good : r.Grade == "C" || r.Grade == "D" ? Warn : r.Grade == "F" ? Bad : Ui.Res("Muted");
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var sc = col as SolidColorBrush;
+            var badge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
+                Background = sc == null ? Ui.Res("PanelHi") : new SolidColorBrush(Color.FromArgb(40, sc.Color.R, sc.Color.G, sc.Color.B)) };
+            if (r.Grade != null) badge.Child = new TextBlock { Text = r.Grade, FontSize = 20, FontWeight = FontWeights.Bold, Foreground = col, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            else { var ic = Icons.Make("circle-question", 20, col); ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Center; badge.Child = ic; }
+            DockPanel.SetDock(badge, Dock.Left); head.Children.Add(badge);
+            head.Children.Add(new TextBlock { Text = r.Title, FontSize = 18, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+            box.Children.Add(head);
+            box.Children.Add(new TextBlock { Text = r.Text, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 19, Margin = new Thickness(0, 0, 0, 6), MaxWidth = 780, HorizontalAlignment = HorizontalAlignment.Left });
+            if (!r.NoLoad && r.IdlePublic != null && r.IdlePublic.Answers && r.LoadedPublic != null)
+            {
+                var nums = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+                Action<string, string> tile = (label, value) =>
+                {
+                    var t = new StackPanel { Margin = new Thickness(0, 0, 28, 6) };
+                    t.Children.Add(Ui.Label(label));
+                    t.Children.Add(new TextBlock { Text = value, FontSize = 18, FontWeight = FontWeights.SemiBold });
+                    nums.Children.Add(t);
+                };
+                tile("IDLE MEDIAN", Classifier.Ms(r.IdlePublic.S.P50));
+                tile("LOADED MEDIAN", r.LoadedPublic.Answers ? Classifier.Ms(r.LoadedPublic.S.P50) : "no answer");
+                tile("RISE", r.MostLost ? "most lost" : "+" + Classifier.Ms(r.RiseMs));
+                tile("GRADE", r.Grade ?? "-");
+                tile("DOWNLOAD", Engine.Speed(r.AvgDownKBps));
+                box.Children.Add(nums);
+            }
+            var path = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+            path.Children.Add(Ui.Label("IDLE AND UNDER LOAD"));
+            foreach (var l in r.Lines) path.Children.Add(Bullet("chevron-right", l, Ui.Res("Muted")));
+            box.Children.Add(path);
+            var scale = Ui.Small("Grades by how much the median ping to the public target rises: A under 5 ms, B under 30, C under 60, D under 200, F 200 or more (or most pings lost).");
+            scale.Margin = new Thickness(0, 8, 0, 0); box.Children.Add(scale);
+            return box;
         }
         public FrameworkElement VerdictCard(Verdict v, DiagnosisRun d)
         {

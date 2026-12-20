@@ -1,9 +1,17 @@
-HALLOW NET 1.3 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.4 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.4
+- Check under load (Diagnose > Under load): does your ping rise when something downloads (bufferbloat)? Start a big download
+  yourself - a Steam update or a game install - then click Check under load. Hallow Net compares 20 quiet seconds (from just before
+  the download, or measured first) with 30 seconds while it runs, and shows the rise and a grade: A under 5 ms, B under 30, C under
+  60, D under 200, F 200 ms or more (or most pings lost). It says whether the rise starts at your router (Wi-Fi / home network) or
+  beyond it (the internet line), and says so plainly when no download was running. No speed-test server; Hallow Net never
+  downloads anything itself.
 
 WHAT'S NEW IN 1.3
 - Per-app history (History > Per app): which apps used your connection most, minute by minute, for the last 24 hours - the
@@ -38,7 +46,7 @@ WHAT IT SHOWS
 - Apps: which apps are online right now. Click one for the addresses it talks to ("Look up names" asks your DNS only when clicked).
 - Ping: your router, your DNS server, a public target (1.1.1.1 - change it or switch it off) and the game's server while a game
   runs - typical (p50), 95th percentile, jitter, loss and spikes.
-- Diagnose: "Is it my Wi-Fi, my internet or the game?" - one click, 20 seconds, an answer in plain words.
+- Diagnose: "Is it my Wi-Fi, my internet or the game?" - one click, 20 seconds, an answer in plain words. And the check under load.
 - Timeline and History: spikes, loss and big downloads, and 24 hours of ping / loss / speed per minute.
 
 ALERTS NEVER POP UP OVER A GAME

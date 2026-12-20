@@ -43,6 +43,26 @@ namespace HallowNet
                 c.E.Diag = new DiagnosisRun { Progress = 45, Step = "Pinging your router, your ISP and the game side by side" };
                 window("diagnose", "diagnose-running");
                 c.E.Diag = keep;
+                // 1.4: check under load - finished on the internet line (with two earlier checks), at home, with no download running,
+                // with most pings lost, and one in progress
+                lock (c.E.LoadHistory)
+                {
+                    c.E.LoadHistory.Clear();
+                    var e1 = LoadCheck("bloat").Result; e1.When = When.AddMinutes(-190); c.E.LoadHistory.Add(e1);
+                    var e2 = LoadCheck("good").Result; e2.When = When.AddMinutes(-35); c.E.LoadHistory.Add(e2);
+                }
+                foreach (var lk in new[] { "line", "home", "none", "lost" })
+                {
+                    var lr = LoadCheck(lk); c.E.Load = lr; c.E.LastLoad = lr.Result;
+                    lock (c.E.LoadHistory) c.E.LoadHistory.Add(lr.Result);
+                    shot("diagnose", "diagnose-load-" + lk);
+                    if (lk == "line") narrow("diagnose", "diagnose-load-line");
+                    lock (c.E.LoadHistory) c.E.LoadHistory.Remove(lr.Result);
+                }
+                var keepLoad = c.E.Load;
+                c.E.Load = new LoadCheckRun { Progress = 62, Loaded = true, Step = "Under load - start your download now if it isn't running (30 seconds)" };
+                shot("diagnose", "diagnose-load-running");
+                c.E.Load = keepLoad; c.E.LastLoad = keepLoad.Result;
                 shot("timeline", "timeline"); narrow("timeline", "timeline");
                 shot("history", "history"); narrow("history", "history");
                 shot("settings", "settings"); narrow("settings", "settings");
@@ -132,6 +152,31 @@ namespace HallowNet
                 GameTarget = IPAddress.Parse("203.0.113.50"), GameName = "VALORANT", WiFi = true, VpnOn = kind == "vpn", OutsideSource = kind == "vpn" ? IPAddress.Parse("192.168.1.42") : null };
             d.Run();
             return d;
+        }
+
+        // 1.4: a finished check under load on a scripted network (no sleeping, no packets, no download): the pings and the receive
+        // counter switch from idle to loaded when the run does. Kinds: good (A), line (bufferbloat on the internet line), home (the
+        // Wi-Fi fills up), bloat (F by rise), lossy (D with lost pings), lost (most pings lost), none (no download running)
+        public static LoadCheckRun LoadCheck(string kind)
+        {
+            var p = new FakePinger(); var tr = new FakeTraffic();
+            var run = new LoadCheckRun { Pinger = p, Traffic = tr, Fast = true, Now = () => When, Router = IPAddress.Parse("192.168.1.1"), Public = IPAddress.Parse("1.1.1.1"), PublicLabel = "1.1.1.1", WiFi = true };
+            Func<double, double, Func<int, double>> steady = (b, w) => k => b + w * ((k * 7919) % 10) / 10.0;
+            Func<int, double> gwIdle = steady(2.5, 1.5), pubIdle = steady(15, 3), gwLoad = gwIdle, pubLoad = pubIdle;
+            switch (kind)
+            {
+                case "good": gwLoad = steady(3, 1.5); pubLoad = steady(17, 3); break;
+                case "line": gwLoad = steady(3.5, 2); pubLoad = steady(58, 14); break;
+                case "home": gwLoad = steady(40, 12); pubLoad = steady(55, 14); break;
+                case "bloat": gwLoad = steady(4, 2); pubLoad = steady(260, 60); break;
+                case "lossy": gwLoad = steady(4, 2); pubLoad = k => k % 5 == 4 ? double.NaN : 140 + 30 * ((k * 7919) % 10) / 10.0; break;
+                case "lost": gwLoad = steady(4, 2); pubLoad = k => k % 4 == 0 ? 300 : double.NaN; break;
+            }
+            p.Script["192.168.1.1"] = k => run.Loaded ? gwLoad(k) : gwIdle(k);
+            p.Script["1.1.1.1"] = k => run.Loaded ? pubLoad(k) : pubIdle(k);
+            tr.Bytes = 8.2e9; tr.KBpsAt = k => run.Loaded ? (kind == "none" ? 45 : 6200 + 300 * ((k * 31) % 7) / 7.0) : 18;
+            run.Run();
+            return run;
         }
 
         // a controller on made-up data (memory only - never saved, nothing pinged or started)

@@ -38,6 +38,12 @@ namespace HallowNet
         public volatile bool WantApps;                      // the Apps page is open: tables every 2 s
         public volatile DiagnosisRun Diag; public volatile Verdict LastVerdict;
         public bool Diagnosing { get { var d = Diag; return d != null && d.Progress < 100; } }
+        // 1.4: check under load (bufferbloat) - the run, the latest result, and the earlier ones this session (newest last, at most 10)
+        public volatile LoadCheckRun Load; public volatile LoadResult LastLoad;
+        public readonly List<LoadResult> LoadHistory = new List<LoadResult>();
+        public ITrafficCounter Traffic;   // the public-facing adapter's receive counter (tests hand in a fake)
+        public bool LoadChecking { get { var l = Load; return l != null && l.Progress < 100; } }
+        public bool FastLoad;              // tests / snaps: the load check doesn't sleep
         public volatile bool EStatsOn; DateTime estatsChecked = DateTime.MinValue;
         public long Ticks;
 
@@ -64,6 +70,7 @@ namespace HallowNet
             Helper.Frame += f => { if (S.KeepAppHistory) AppHistory.Add(Now().ToUniversalTime(), f, NameOf); };   // 1.3: only when you switched it on
             Helper.Now = () => Now();
             Alerts.Now = () => Now(); Alerts.Mode = () => S.Alerts;
+            Traffic = new AdapterTraffic(net, () => { var a = Active; return a == null ? null : a.Id; });
         }
 
         // ================================================================ once a second
@@ -314,7 +321,7 @@ namespace HallowNet
         // ================================================================ diagnosis
         public bool StartDiagnosis(bool sync = false)
         {
-            if (Diagnosing) return false;
+            if (Diagnosing || LoadChecking) return false;
             var vpn = Vpn.Connected || (Active != null && Active.Kind == Kinds.Vpn);
             var ph = Physical;
             var d = new DiagnosisRun
@@ -332,6 +339,37 @@ namespace HallowNet
             if (sync) run(); else new Thread(() => run()) { IsBackground = true, Name = "diagnose" }.Start();
             return true;
         }
+
+        // ================================================================ 1.4: check under load (the user's own download - never one of ours)
+        // Idle readings: the last 20 quiet seconds (under 200 KB/s received every second) of the always-on router / public pings from
+        // the last 5 minutes, when both have at least 15 readings there; otherwise the run measures 20 seconds idle first.
+        public bool StartLoadCheck(bool sync = false)
+        {
+            if (LoadChecking || Diagnosing) return false;
+            var ph = Physical; var now = Now();
+            var run = new LoadCheckRun { Pinger = Pinger, Traffic = Traffic, Now = () => Now(), Router = RouterIp, Public = PublicIp, PublicLabel = PublicIp == null ? "public target" : PublicIp.ToString(),
+                WiFi = ph != null && ph.Kind == Kinds.WiFi, Fast = FastLoad };
+            var end = IdleWindow.Find(Rates.ActiveDown.ToArray(), now, run.IdleSeconds, LoadGrades.QuietKBps);
+            if (end.HasValue)
+            {
+                var r = Pings.Get(TargetKeys.Router); var p = Pings.Get(TargetKeys.Public);
+                var rl = r == null || run.Router == null ? null : IdleWindow.Take(r.Samples(600, now), end.Value, run.IdleSeconds);
+                var pl = p == null || run.Public == null ? null : IdleWindow.Take(p.Samples(600, now), end.Value, run.IdleSeconds);
+                bool okR = run.Router == null || (rl != null && rl.Count >= 15), okP = run.Public == null || (pl != null && pl.Count >= 15);
+                if (okR && okP && (run.Router != null || run.Public != null)) { run.ReuseRouter = rl; run.ReusePublic = pl; }
+            }
+            Load = run;
+            Action go = () =>
+            {
+                try { run.Run(); } catch { run.Result = new LoadResult { Title = "The check stopped", Text = "Something went wrong during the check. Try again.", When = Now() }; run.Progress = 100; }
+                LastLoad = run.Result;
+                lock (LoadHistory) { LoadHistory.Add(run.Result); if (LoadHistory.Count > 10) LoadHistory.RemoveAt(0); }
+                Alerts.Raise(EventKinds.Diag, "Check under load: " + (run.Result.Grade == null ? run.Result.Title : LoadClassifier.Short(run.Result)) + ".", false, Gaming);
+            };
+            if (sync) go(); else new Thread(() => go()) { IsBackground = true, Name = "load check" }.Start();
+            return true;
+        }
+        public List<LoadResult> LoadList() { lock (LoadHistory) return LoadHistory.ToList(); }
 
         // ================================================================ status (numbers only - never an address, Wi-Fi name or app name)
         public Dictionary<string, object> StatusNumbers()

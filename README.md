@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.4:** **Check under load** (Diagnose > Under load): does your ping rise when something downloads (bufferbloat)? Start a big download yourself - a Steam update, a game install - and click **Check under load**. Hallow Net takes the last quiet 20 seconds of its always-on pings from before the download (or measures 20 seconds idle first and tells you when to start it), then pings your router and the public target twice a second for 30 seconds while the download runs. It shows the idle median, the loaded median, the rise and a **grade** - **A** under 5 ms, **B** under 30, **C** under 60, **D** under 200, **F** 200 ms or more (or most pings lost) - and says whether the rise starts **at your router** (Wi-Fi / home network) or only **beyond it** (the internet line). It reads the adapter's receive counter meanwhile: under 500 KB/s on average means "No download was running, so this can't tell", and no grade. No speed-test server, and Hallow Net never downloads anything itself. Each result goes on the Timeline; the session's earlier checks are listed under the result.
+
 **What's new in 1.3:** **Per-app history** (History > Per app, opt-in): with the helper on and "Keep a per-app history" switched on, the busiest 5 apps of every minute (bytes down / up) are kept for 24 hours - a chart of the day's top apps and a list with each app's totals and busiest minute; **off by default** because it stores app names, never sent anywhere or shown to other Hallow apps, **Delete history** asks first (undo until Hallow Net closes). **UDP game servers without the helper**: when a running game opens a new UDP port after it started (its match socket), the TCP connection that opened with it is pinged as the likely match server - labelled as a guess; if none opened, Hallow Net says the game is in a match and that the address can't be seen without the helper. Read-only - the same connection tables as the Apps page, nothing touches the game. **Performance Log Users**: Settings notes when your account is in that group (it may trace without the admin prompt) - detection only, the helper still asks through Windows.
 
 **What's new in 1.2:** **Ping history per game** (History > Per game): every time you play, the ping to the game's server is kept as a session - average, p95, jitter, loss, spikes and the worst reply - and each game shows its averages, a p95-per-session graph, its **worst times** (the worst hours of the day and the worst minutes) and every session; switch it off in Settings > Privacy, clear it (asks first, undo until Hallow Net closes). **Upload limits per app** (Apps > an app > Limit uploads): a Windows QoS policy for that one program, explained first, added only through Windows' own permission prompt, ending by itself when Windows restarts and removable any time in Settings - uploads only, because Windows can't slow down downloads without a driver. **Share a connection report** (More, or under a check's result): a plain-text summary you read first and then save or copy - no IP addresses, Wi-Fi names, user or PC names. Update notices now show patch versions in full (v1.4.1).
@@ -87,6 +89,19 @@ you switch it on and say yes at Windows' prompt.
 12. **Performance Log Users check** (1.3, Settings > Per-app bandwidth) - reads the enabled groups of your own sign-in token and, if it
    has `S-1-5-32-559`, says that Windows may let this account start network traces without the admin prompt. Detection only: the
    helper still always starts through UAC (see ROADMAP).
+13. **Check under load (bufferbloat)** (1.4, Diagnose > Under load) - you start the download, Hallow Net measures. Idle readings: the
+   most recent 20 seconds of the last 5 minutes in which the public-facing adapter received under 200 KB/s **every** second, taken from
+   the always-on router / public target pings (at least 15 readings each); if there is no such window, 20 seconds are measured first
+   ("keep the download paused"). Then 30 seconds under load, router and public target pinged side by side twice a second, while the
+   adapter's receive counter is read every round (a counter that goes backwards is a reset: that round doesn't count). Medians use the
+   replies only; lost pings are counted and said. Grade = how much the **median** ping to the public target rises (the router when the
+   public target is off): **A** < 5 ms, **B** < 30, **C** < 60, **D** < 200, **F** 200+ or 50%+ lost under load. **Where**: grade A =
+   nothing to fix; the router's own rise at least half the public target's = **at home** (the Wi-Fi link or the router fills up);
+   otherwise **the internet line** (the modem / ISP queue - Smart Queue / SQM or a download limit a bit below the line's speed helps).
+   Under 500 KB/s received on average while loaded (or the counter can't be read) = "No download was running, so this can't tell" -
+   no grade. If something was already downloading during a measured idle part, the result says the real rise is probably bigger.
+   Results go on the Timeline ("Check under load: grade C, +47 ms (the internet line)"); the session's last 10 are listed on the page.
+   Not while the 20-second check runs (and the other way round).
 
 ## How it measures
 
@@ -235,8 +250,8 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 297 checks, ~60 s
-HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note
+tests\NetTests.exe   # 331 checks, ~60 s
+HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note; 1.4: Diagnose with a finished check under load (`diagnose-load-line`, `-home`, `-none`, `-lost`, `-line-narrow`) and one in progress (`diagnose-load-running`)
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
 ```
@@ -262,6 +277,10 @@ engine records only when switched on, never in status / report), the UDP match s
 loopback / short-lived ports ignored, start-up / web / LAN / other apps' connections never picked, the 45 s window, closing, game
 switch, merging with the TCP and helper candidates, the engine pinging the guess and forgetting it when the game ends), the Performance
 Log Users check on made-up group lists (and that it never changes how the helper starts), and the new screens in light and dark.
+1.4 adds: the check under load on scripted pings and a fake receive counter (no packets, no download): the grade thresholds, A / C / F
+runs, at home vs the internet line (and the 50% rule), lost pings under load and most pings lost, every ping timing out, no download,
+an unreadable counter, the public target off, reused idle readings (only the loaded part pinged), the quiet-window search, the engine
+reusing the quiet seconds before a download / measuring idle when there are none / logging to the Timeline, and the Diagnose page.
 
 ## Honest limits
 
@@ -270,6 +289,9 @@ Log Users check on made-up group lists (and that it never changes how the helper
   be wrong (a matchmaking or voice server that connects at the same moment). It's labelled as a guess; the helper is the sure way.
   Not yet seen on a real game (development never touches games): tested on made-up tables only.
 - Per-app history needs the helper (bytes per app come only from it); it keeps only the busiest 5 apps per minute.
+- The check under load is only as big as your download: a download that doesn't fill the line shows less bufferbloat than there
+  is, and the receive counter is the whole adapter's, not one app's. Uploads aren't checked (Hallow Net never sends a load itself).
+  Tested on scripted pings only - not yet run during a real download.
 - ICMP isn't game traffic: some servers ignore ping, and some networks treat ICMP differently from UDP. Diagnose measures the path, not
   the game's own protocol.
 - Wi-Fi details need Windows' location permission for desktop apps on Windows 11 24H2+; without it Hallow Net shows only "Wi-Fi" + the
