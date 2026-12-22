@@ -5,6 +5,8 @@
 //   "none"   no toasts at all (the Timeline still records)
 // Toasts use the AppUserModelID "Hallow.Net" on Hallow Net's own Start menu shortcut, like Hallow Gear; without it, the tray balloon
 // (or Hallow Hub's "notify" when Hub hosts the icon).
+// 1.5: the after-game summary toast carries two buttons, "Open Timeline" and "Run the check" (Windows toast <actions>, handled in
+// Hallow Net's own process while it runs). The tray balloon / Hub fallback can't carry buttons: clicking it opens the Timeline.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -46,6 +48,7 @@ namespace HallowNet
         public Func<string> Mode = () => AlertModes.All;
         public Func<DateTime> Now = () => DateTime.Now;
         public Action<string, string> Toast;            // (title, text)
+        public Action<string, string> SummaryToast;     // 1.5: the after-game summary (title, text) - shown with the two buttons; null = Toast
         public int CooldownSeconds = 300;
         public readonly List<string> Sent = new List<string>();   // what was toasted (tests, test mode)
         public int Pending { get { lock (pending) return pending.Count; } }
@@ -67,7 +70,8 @@ namespace HallowNet
         {
             List<TimelineEvent> l; lock (pending) { l = pending.ToList(); pending.Clear(); }
             if (l.Count == 0 || Mode() == AlertModes.None) return;
-            Send(Summary(l, gameName).Item1, Summary(l, gameName).Item2);
+            var sum = Summary(l, gameName);
+            Send(sum.Item1, sum.Item2, true);
         }
         public static Tuple<string, string> Summary(List<TimelineEvent> l, string gameName)
         {
@@ -89,10 +93,11 @@ namespace HallowNet
             }
             return "Hallow Net";
         }
-        void Send(string title, string text)
+        void Send(string title, string text) { Send(title, text, false); }
+        void Send(string title, string text, bool summary)
         {
             lock (Sent) { Sent.Add(title + " | " + text); if (Sent.Count > 100) Sent.RemoveAt(0); }
-            var t = Toast; if (t != null) try { t(title, text); } catch { }
+            var t = summary && SummaryToast != null ? SummaryToast : Toast; if (t != null) try { t(title, text); } catch { }
         }
         void Prune()
         {
@@ -137,14 +142,30 @@ namespace HallowNet
 
     // ======================================================================== toasts (the same way as Hallow Gear 1.2+)
     public enum ToastState { On, Off, Unavailable }
+    // 1.5: a button on a toast - its label and the argument Windows hands back when it's clicked
+    public class ToastButton { public string Label, Args; public ToastButton(string label, string args) { Label = label; Args = args; } }
     public static class Toasts
     {
         public const string Aumid = "Hallow.Net";
         public static string StartMenuShortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Hallow Net.lnk"); } }
-        public static string Xml(string title, string text)
+        public static string Xml(string title, string text) { return Xml(title, text, null); }
+        // 1.5: with buttons (<actions>, foreground activation: the click comes back to Hallow Net's running process as its arguments)
+        public static string Xml(string title, string text, IList<ToastButton> buttons)
         {
+            var acts = "";
+            if (buttons != null && buttons.Count > 0)
+                acts = "<actions>" + string.Join("", buttons.Take(5).Select(b => "<action content=\"" + Esc(b.Label) + "\" arguments=\"" + Esc(b.Args) + "\" activationType=\"foreground\"/>")) + "</actions>";
             return "<toast launch=\"net timeline\" activationType=\"foreground\"><visual><binding template=\"ToastGeneric\"><text hint-maxLines=\"1\">" + Esc(title) +
-                "</text><text>" + Esc(text) + "</text><text placement=\"attribution\">Hallow Net</text></binding></visual></toast>";
+                "</text><text>" + Esc(text) + "</text><text placement=\"attribution\">Hallow Net</text></binding></visual>" + acts + "</toast>";
+        }
+        // 1.5: the after-game summary's buttons
+        public static readonly ToastButton[] SummaryButtons = { new ToastButton("Open Timeline", "net timeline"), new ToastButton("Run the check", "net diagnose") };
+        // what a click asks for: "diagnose" (the Run the check button) or "timeline" (the Open Timeline button, the toast itself, anything else)
+        public static string Route(string args)
+        {
+            var a = (args ?? "").Trim().ToLowerInvariant();
+            if (a.StartsWith("net ")) a = a.Substring(4).Trim();
+            return a == "diagnose" ? "diagnose" : "timeline";
         }
         static string Esc(string s) { return SecurityElement.Escape(s ?? "") ?? ""; }
         public static ToastState State()
@@ -182,11 +203,14 @@ namespace HallowNet
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static string Setting(string aumid) { return Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier(aumid).Setting.ToString(); }
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void Show(string aumid, string xml, Action clicked)
+        public static void Show(string aumid, string xml, Action clicked) { Show(aumid, xml, clicked == null ? (Action<string>)null : a => clicked()); }
+        // 1.5: clicked gets the arguments of what was clicked (a button's, or the toast's launch argument)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void Show(string aumid, string xml, Action<string> clicked)
         {
             var doc = new Windows.Data.Xml.Dom.XmlDocument(); doc.LoadXml(xml);
             var t = new Windows.UI.Notifications.ToastNotification(doc) { Group = "net" };
-            if (clicked != null) t.Activated += (s, e) => { try { clicked(); } catch { } };
+            if (clicked != null) t.Activated += (s, e) => { try { var a = e as Windows.UI.Notifications.ToastActivatedEventArgs; clicked(a == null ? null : a.Arguments); } catch { } };
             Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier(aumid).Show(t);
             lock (alive) { alive.Add(t); if (alive.Count > 12) alive.RemoveAt(0); }
         }

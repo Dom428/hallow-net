@@ -23,14 +23,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Net")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("What your connection is really doing: speeds, apps, ping, and whether it's your Wi-Fi, your internet or the game")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace HallowNet
 {
     public static class Program
     {
-        public const string Version = "1.4";
+        public const string Version = "1.5";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -135,8 +135,11 @@ namespace HallowNet
             E.Alerts.Load(TimelineFile);
             E.GameBook.Load(Paths.GamesFile, DateTime.UtcNow);
             E.AppHistory.Load(Paths.AppsFile, DateTime.UtcNow);   // 1.3: loaded even while recording is off, so you can still see or delete it
+            E.LoadBook.Load(Paths.LoadFile);                       // 1.5: checks under load from earlier sessions
+            E.LoadFinished = r => SaveLoads();
             ForgetEndedLimits();
             E.Alerts.Toast = (t, x) => ui.BeginInvoke(new Action(() => ShowToast(t, x)));
+            E.Alerts.SummaryToast = (t, x) => ui.BeginInvoke(new Action(() => ShowToast(t, x, Toasts.SummaryButtons)));   // 1.5: with Open Timeline / Run the check
             if (!Paths.TestMode) { SetupTray(); try { Toasts.EnsureShortcutId(Program.ExePath); } catch { } }
             Family.Serve("Net", Command);
             E.Tick(); E.Pings.StartThreads();
@@ -172,7 +175,10 @@ namespace HallowNet
             if (st != null && st.Replied) t += ", ping " + Classifier.Ms(st.P50);
             return t.Length > 63 ? t.Substring(0, 63) : t;
         }
-        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; var g = E.GameBook; var ap = E.AppHistory; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); g.Save(Paths.GamesFile); SaveAppsIfAny(ap); }) { IsBackground = true }.Start(); }
+        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; var g = E.GameBook; var ap = E.AppHistory; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); g.Save(Paths.GamesFile); SaveAppsIfAny(ap); SaveLoadsIfAny(E.LoadBook); }) { IsBackground = true }.Start(); }
+        // 1.5: load.csv is written once there's a check in it
+        static void SaveLoadsIfAny(LoadBook b) { if (b.Count > 0 || File.Exists(Paths.LoadFile)) b.Save(Paths.LoadFile); }
+        public void SaveLoads() { if (SnapMode) return; var b = E.LoadBook; new Thread(() => SaveLoadsIfAny(b)) { IsBackground = true }.Start(); }
         // 1.3: apps.csv is only written once there is (or was) something in it - recording is what creates it
         static void SaveAppsIfAny(AppHistoryBook ap) { if (ap.List().Count > 0 || ap.CanUndo || File.Exists(Paths.AppsFile)) ap.Save(Paths.AppsFile); }
         public void SaveApps() { if (SnapMode) return; var ap = E.AppHistory; new Thread(() => SaveAppsIfAny(ap)) { IsBackground = true }.Start(); }
@@ -298,14 +304,26 @@ namespace HallowNet
         }
 
         // ================================================================ toasts: never over a game (the AlertCenter already queued those)
-        void ShowToast(string title, string text)
+        void ShowToast(string title, string text) { ShowToast(title, text, null); }
+        // 1.5: buttons (the after-game summary's Open Timeline / Run the check) - only a Windows toast can carry them; the balloon fallback
+        // opens the Timeline when clicked
+        void ShowToast(string title, string text, ToastButton[] buttons)
         {
-            if (Paths.TestMode) { if (Notice.Log != null) Notice.Log("toast: " + title + " | " + text); return; }
+            if (Paths.TestMode) { if (Notice.Log != null) Notice.Log("toast: " + title + " | " + text + (buttons == null ? "" : " | buttons: " + string.Join(", ", buttons.Select(b => b.Label)))); return; }
             if (SnapMode || E.Gaming) return;
             var st = Toasts.State();
             if (st == ToastState.Off) return;
-            if (st == ToastState.On) { try { WinToast.Show(Toasts.Aumid, Toasts.Xml(title, text), () => ui.BeginInvoke(new Action(() => OpenMain("timeline")))); return; } catch { } }
+            if (st == ToastState.On) { try { WinToast.Show(Toasts.Aumid, Toasts.Xml(title, text, buttons), (Action<string>)(a => ui.BeginInvoke(new Action(() => ToastClicked(a))))); return; } catch { } }
             Balloon(title, text);
+        }
+        // 1.5: a toast or one of its buttons was clicked: Run the check starts the 20-second check (not while a game runs or a check is
+        // already running) and shows Diagnose; everything else opens the Timeline
+        public string ToastClicked(string args)
+        {
+            var to = Toasts.Route(args);
+            if (to == "diagnose") { if (!E.Gaming) E.StartDiagnosis(); OpenMain("diagnose"); }
+            else OpenMain("timeline");
+            return to;
         }
 
         // ================================================================ tray / Hallow Hub's one icon

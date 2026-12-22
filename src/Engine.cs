@@ -40,8 +40,12 @@ namespace HallowNet
         public bool Diagnosing { get { var d = Diag; return d != null && d.Progress < 100; } }
         // 1.4: check under load (bufferbloat) - the run, the latest result, and the earlier ones this session (newest last, at most 10)
         public volatile LoadCheckRun Load; public volatile LoadResult LastLoad;
+        public volatile LoadResult LastUpload;                              // 1.5: the latest upload check (LastLoad = the latest download check)
         public readonly List<LoadResult> LoadHistory = new List<LoadResult>();
-        public ITrafficCounter Traffic;   // the public-facing adapter's receive counter (tests hand in a fake)
+        public readonly LoadBook LoadBook = new LoadBook();                 // 1.5: every check kept across restarts (load.csv, the last 500)
+        public Action<LoadResult> LoadFinished;                            // 1.5: the controller saves load.csv
+        public ITrafficCounter Traffic;   // the public-facing adapter's receive / send counters (tests hand in a fake)
+        public volatile PublicChoice V6Choice = new PublicChoice();         // 1.5: IPv6 public target when the network only has IPv6
         public bool LoadChecking { get { var l = Load; return l != null && l.Progress < 100; } }
         public bool FastLoad;              // tests / snaps: the load check doesn't sleep
         public volatile bool EStatsOn; DateTime estatsChecked = DateTime.MinValue;
@@ -79,9 +83,19 @@ namespace HallowNet
             var now = Now(); Ticks++;
             List<AdapterInfo> ads; try { ads = Net.Adapters(); } catch { ads = new List<AdapterInfo>(); }
             AdapterList = ads;
-            int idx = Net.PublicIndex(PublicIp ?? IPAddress.Parse("1.1.1.1"));
-            var act = ads.FirstOrDefault(a => a.Index == idx && a.Up && idx > 0);
+            // which adapter faces the internet: the IPv4 route (to your own IPv4 target, else 1.1.1.1) - 1.5: and the IPv6 route (to your
+            // own IPv6 target, else 2606:4700:4700::1111), which is the one used when there's no IPv4 route at all (or you typed an IPv6 target)
+            var mine = ConfiguredPublic;
+            bool mine6 = mine != null && mine.AddressFamily == AddressFamily.InterNetworkV6;
+            int idx4 = Net.PublicIndex(mine != null && !mine6 ? mine : PublicPick.V4Ip), idx6 = Net.PublicIndex(mine6 ? mine : PublicPick.V6Ip);
+            var act4 = ads.FirstOrDefault(a => a.Index == idx4 && a.Up && idx4 > 0);
+            var act6 = ads.FirstOrDefault(a => a.Index == idx6 && a.Up && idx6 > 0);
+            var act = mine6 ? act6 ?? act4 : act4 ?? act6;
             Active = act;
+            var was6 = V6Choice;
+            V6Choice = act == null ? new PublicChoice() : PublicPick.Decide(act.Addresses, act.Gateways, act4 != null && act4.Index == act.Index, act6 != null && act6.Index == act.Index);
+            if (V6Choice.V6 != was6.V6 && S.PublicAutoV6 && S.PublicOn && mine != null && mine.Equals(PublicPick.V4Ip))
+                Alerts.Raise(EventKinds.Switch, V6Choice.V6 ? "Public target: pinging " + PublicPick.V6 + " (IPv6) - " + V6Choice.Why.Substring(0, 1).ToLowerInvariant() + V6Choice.Why.Substring(1) + "." : "Public target: back to " + PublicPick.V4 + " (this network has IPv4 again).", false, Gaming);
             Physical = act != null && act.Kind == Kinds.Vpn ? ads.FirstOrDefault(a => a.Up && (a.Kind == Kinds.WiFi || a.Kind == Kinds.Ethernet || a.Kind == Kinds.Cellular) && a.Gateway4 != null) ?? act : act;
             Rates.Update(now, ads, act == null ? null : act.Id);
             lock (Rates.All) { while (lastEvents < Rates.Events.Count) Alerts.Raise(EventKinds.Switch, "Network: " + Rates.Events[lastEvents++], false, Gaming); }
@@ -136,7 +150,10 @@ namespace HallowNet
         }
 
         // ================================================================ ping targets
-        public IPAddress PublicIp { get { IPAddress ip; return S.PublicOn && IPAddress.TryParse(S.PublicTarget ?? "", out ip) ? ip : null; } }
+        // the address you set (or 1.1.1.1) - and the one pinged: 1.5 swaps the default 1.1.1.1 for the IPv6 target on IPv6-only networks
+        public IPAddress ConfiguredPublic { get { IPAddress ip; return S.PublicOn && IPAddress.TryParse(S.PublicTarget ?? "", out ip) ? ip : null; } }
+        public IPAddress PublicIp { get { return S.PublicOn ? PublicPick.Target(S.PublicTarget, S.PublicAutoV6, V6Choice) : null; } }
+        public bool PublicIsAutoV6 { get { var p = PublicIp; return p != null && p.Equals(PublicPick.V6Ip) && !p.Equals(ConfiguredPublic); } }
         public IPAddress RouterIp { get { var p = Physical; return p == null ? null : p.Gateway4; } }
         public IPAddress DnsIp
         {
@@ -343,13 +360,17 @@ namespace HallowNet
         // ================================================================ 1.4: check under load (the user's own download - never one of ours)
         // Idle readings: the last 20 quiet seconds (under 200 KB/s received every second) of the always-on router / public pings from
         // the last 5 minutes, when both have at least 15 readings there; otherwise the run measures 20 seconds idle first.
-        public bool StartLoadCheck(bool sync = false)
+        // 1.5: the upload check (the user's own upload - the send counter) - the same idea; its quiet window is quiet both ways
+        public bool StartLoadCheck(bool sync = false) { return StartLoad(false, sync); }
+        public bool StartUploadCheck(bool sync = false) { return StartLoad(true, sync); }
+        public bool StartLoad(bool upload, bool sync)
         {
             if (LoadChecking || Diagnosing) return false;
             var ph = Physical; var now = Now();
             var run = new LoadCheckRun { Pinger = Pinger, Traffic = Traffic, Now = () => Now(), Router = RouterIp, Public = PublicIp, PublicLabel = PublicIp == null ? "public target" : PublicIp.ToString(),
-                WiFi = ph != null && ph.Kind == Kinds.WiFi, Fast = FastLoad };
-            var end = IdleWindow.Find(Rates.ActiveDown.ToArray(), now, run.IdleSeconds, LoadGrades.QuietKBps);
+                WiFi = ph != null && ph.Kind == Kinds.WiFi, Fast = FastLoad, Upload = upload };
+            var end = upload ? IdleWindow.Find(IdleWindow.Both(Rates.ActiveDown.ToArray(), Rates.ActiveUp.ToArray(), LoadGrades.QuietKBps, LoadGrades.QuietUpKBps), now, run.IdleSeconds, 1)
+                : IdleWindow.Find(Rates.ActiveDown.ToArray(), now, run.IdleSeconds, LoadGrades.QuietKBps);
             if (end.HasValue)
             {
                 var r = Pings.Get(TargetKeys.Router); var p = Pings.Get(TargetKeys.Public);
@@ -361,10 +382,11 @@ namespace HallowNet
             Load = run;
             Action go = () =>
             {
-                try { run.Run(); } catch { run.Result = new LoadResult { Title = "The check stopped", Text = "Something went wrong during the check. Try again.", When = Now() }; run.Progress = 100; }
-                LastLoad = run.Result;
+                try { run.Run(); } catch { run.Result = new LoadResult { Title = "The check stopped", Text = "Something went wrong during the check. Try again.", When = Now(), Upload = upload }; run.Progress = 100; }
+                if (upload) LastUpload = run.Result; else LastLoad = run.Result;
                 lock (LoadHistory) { LoadHistory.Add(run.Result); if (LoadHistory.Count > 10) LoadHistory.RemoveAt(0); }
-                Alerts.Raise(EventKinds.Diag, "Check under load: " + (run.Result.Grade == null ? run.Result.Title : LoadClassifier.Short(run.Result)) + ".", false, Gaming);
+                Alerts.Raise(EventKinds.Diag, "Check under load" + (upload ? " (upload)" : "") + ": " + (run.Result.Grade == null ? run.Result.Title : LoadClassifier.Short(run.Result)) + ".", false, Gaming);
+                if (LoadBook.Add(run.Result)) { var f = LoadFinished; if (f != null) try { f(run.Result); } catch { } }
             };
             if (sync) go(); else new Thread(() => go()) { IsBackground = true, Name = "load check" }.Start();
             return true;

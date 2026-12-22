@@ -7,6 +7,8 @@
 // Where: if the router's own rise is at least half the public target's, the queue that fills up is at home (Wi-Fi / LAN / the router
 // itself); otherwise it's beyond the router - the internet line (the modem / ISP side). Under 500 KB/s received on average during the
 // loaded part = "no download was running", and no grade is given.
+// 1.5: the same check while the user's OWN upload runs (a cloud backup, a video upload) - the adapter's send counter instead of the
+// receive counter; under 100 KB/s sent on average = "no upload was running". Hallow Net never uploads anything itself either.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,20 +19,22 @@ using System.Threading;
 
 namespace HallowNet
 {
-    // the adapter's received bytes so far (null = can't read it now). The app reads the public-facing adapter; tests use a fake.
-    public interface ITrafficCounter { ulong? ReceivedBytes(); }
+    // the adapter's received / sent bytes so far (null = can't read it now). The app reads the public-facing adapter; tests use a fake.
+    public interface ITrafficCounter { ulong? ReceivedBytes(); ulong? SentBytes(); }
 
     public class AdapterTraffic : ITrafficCounter
     {
         readonly INet net; readonly Func<string> activeId;
         public AdapterTraffic(INet n, Func<string> active) { net = n; activeId = active; }
-        public ulong? ReceivedBytes()
+        public ulong? ReceivedBytes() { return Read(false); }
+        public ulong? SentBytes() { return Read(true); }   // 1.5: the upload check
+        ulong? Read(bool sent)
         {
             try
             {
                 var id = activeId(); if (id == null) return null;
                 var a = net.Adapters().FirstOrDefault(x => x != null && x.Id == id && x.HasCounters);
-                return a == null ? (ulong?)null : a.InOctets;
+                return a == null ? (ulong?)null : sent ? a.OutOctets : a.InOctets;
             }
             catch { return null; }
         }
@@ -41,7 +45,9 @@ namespace HallowNet
     public class LoadResult
     {
         public HopStats IdleRouter, IdlePublic, LoadedRouter, LoadedPublic;
+        // AvgDownKBps / PeakDownKBps / IdleDownKBps: the direction checked - received for a download check, sent for an upload check (1.5)
         public double RiseMs = double.NaN, RouterRiseMs = double.NaN, AvgDownKBps = double.NaN, PeakDownKBps = double.NaN, IdleDownKBps = double.NaN;
+        public bool Upload;                  // 1.5: an upload check (the send counter)
         public string Grade;                 // "A".."F", null = no grade (no download, nothing answered)
         public string Where = LoadWhere.Unknown;
         public bool NoLoad, ReusedIdle, BusyIdle, MostLost, WiFi;
@@ -56,6 +62,9 @@ namespace HallowNet
         public const double LoadKBps = 500;                     // average received while loaded below this = no download ran
         public const double QuietKBps = 200;                    // a reused idle window must stay below this every second
         public const double MostLostPct = 50;                   // this much loss to the public target under load = F
+        public const double UpLoadKBps = 100;                   // 1.5: average sent while loaded below this = no upload ran (upload lines are slower)
+        public const double QuietUpKBps = 50;                   // 1.5: an upload check's reused idle window also stays below this sent, every second
+        public static double MinKBps(bool upload) { return upload ? UpLoadKBps : LoadKBps; }
         public static string Of(double riseMs)
         {
             if (double.IsNaN(riseMs)) return null;
@@ -76,14 +85,22 @@ namespace HallowNet
 
         public static LoadResult Classify(HopStats idleGw, HopStats idlePub, HopStats loadGw, HopStats loadPub, double avgKBps, double peakKBps, double idleKBps, bool reusedIdle, bool wifi)
         {
-            var r = new LoadResult { IdleRouter = idleGw, IdlePublic = idlePub, LoadedRouter = loadGw, LoadedPublic = loadPub, AvgDownKBps = avgKBps, PeakDownKBps = peakKBps, IdleDownKBps = idleKBps, ReusedIdle = reusedIdle, WiFi = wifi };
-            r.BusyIdle = !reusedIdle && !double.IsNaN(idleKBps) && idleKBps >= LoadGrades.LoadKBps;
+            return Classify(idleGw, idlePub, loadGw, loadPub, avgKBps, peakKBps, idleKBps, reusedIdle, wifi, false);
+        }
+        // 1.5: upload = the user's own upload was measured (the send counter) - the same grades, its own words and "no upload" threshold
+        public static LoadResult Classify(HopStats idleGw, HopStats idlePub, HopStats loadGw, HopStats loadPub, double avgKBps, double peakKBps, double idleKBps, bool reusedIdle, bool wifi, bool upload)
+        {
+            var r = new LoadResult { IdleRouter = idleGw, IdlePublic = idlePub, LoadedRouter = loadGw, LoadedPublic = loadPub, AvgDownKBps = avgKBps, PeakDownKBps = peakKBps, IdleDownKBps = idleKBps, ReusedIdle = reusedIdle, WiFi = wifi, Upload = upload };
+            double min = LoadGrades.MinKBps(upload);
+            r.BusyIdle = !reusedIdle && !double.IsNaN(idleKBps) && idleKBps >= min;
             Lines(r);
-            if (double.IsNaN(avgKBps) || avgKBps < LoadGrades.LoadKBps)
+            if (double.IsNaN(avgKBps) || avgKBps < min)
             {
                 r.NoLoad = true; r.Where = LoadWhere.Unknown;
-                r.Title = "No download was running, so this can't tell";
-                r.Text = "Only " + Engine.Speed(Z(avgKBps)) + " came in on average during the loaded part" + (double.IsNaN(avgKBps) ? " (the adapter's counter couldn't be read)" : "") + ". Start something big first - a Steam update or a game install - wait until it's at full speed, then click Check under load again.";
+                r.Title = upload ? "No upload was running, so this can't tell" : "No download was running, so this can't tell";
+                r.Text = upload
+                    ? "Only " + Engine.Speed(Z(avgKBps)) + " went out on average during the loaded part" + (double.IsNaN(avgKBps) ? " (the adapter's counter couldn't be read)" : "") + ". Start a big upload first - a cloud backup, a video upload or a big folder syncing - wait until it's at full speed, then click Check upload again."
+                    : "Only " + Engine.Speed(Z(avgKBps)) + " came in on average during the loaded part" + (double.IsNaN(avgKBps) ? " (the adapter's counter couldn't be read)" : "") + ". Start something big first - a Steam update or a game install - wait until it's at full speed, then click Check download again.";
                 return r;
             }
             bool pubIdle = idlePub != null && idlePub.Answers, gwIdle = idleGw != null && idleGw.Answers;
@@ -102,7 +119,7 @@ namespace HallowNet
                 bool gwLost = loadGw == null || !loadGw.Answers || Z(loadGw.S.LossPct) >= LoadGrades.MostLostPct;
                 r.Where = !gwIdle ? LoadWhere.Unknown : gwLost ? LoadWhere.Home : LoadWhere.Line;
                 r.Title = "Grade F: most pings were lost under load";
-                r.Text = (loaded == null || !loaded.Answers ? "No ping got an answer" : Classifier.Pct(loaded.S.LossPct) + " of pings were lost") + " while the download ran (" + Engine.Speed(avgKBps) + "), against " + Ms(idle.S.P50) + " when idle. " + WhereText(r) + " A game would freeze or disconnect like this." + Busy(r);
+                r.Text = (loaded == null || !loaded.Answers ? "No ping got an answer" : Classifier.Pct(loaded.S.LossPct) + " of pings were lost") + " while the " + Thing(r) + " ran (" + Engine.Speed(avgKBps) + "), against " + Ms(idle.S.P50) + " when idle. " + WhereText(r) + " A game would freeze or disconnect like this." + Busy(r);
                 return r;
             }
             r.RiseMs = Math.Max(0, loaded.S.P50 - idle.S.P50);
@@ -111,22 +128,23 @@ namespace HallowNet
             else if (!pubIdle || double.IsNaN(r.RouterRiseMs)) r.Where = pubIdle ? LoadWhere.Unknown : LoadWhere.Home;
             else r.Where = r.RouterRiseMs >= 0.5 * r.RiseMs ? LoadWhere.Home : LoadWhere.Line;
             r.Title = "Grade " + r.Grade + ": ping " + (r.Grade == "A" ? "barely moves under load (" + Plus(r.RiseMs) + ")" : "rises " + Ms(r.RiseMs) + " under load");
-            r.Text = "Idle, " + (pubIdle ? "the public target" : "your router") + " answered in " + Ms(idle.S.P50) + "; with the download running at " + Engine.Speed(avgKBps) + " it took " + Ms(loaded.S.P50) + " (95% within " + Ms(loaded.S.P95) + ")" +
+            r.Text = "Idle, " + (pubIdle ? "the public target" : "your router") + " answered in " + Ms(idle.S.P50) + "; with the " + Thing(r) + " running at " + Engine.Speed(avgKBps) + " it took " + Ms(loaded.S.P50) + " (95% within " + Ms(loaded.S.P95) + ")" +
                 (Z(loaded.S.LossPct) >= 1 ? ", and " + Classifier.Pct(loaded.S.LossPct) + " of pings were lost" : "") + ". That's " + LoadGrades.Word(r.Grade) + ". " + WhereText(r) + Busy(r);
             return r;
         }
 
-        static string Busy(LoadResult r) { return r.BusyIdle ? " (Something was already downloading during the idle part, so the real rise is probably bigger - pause it next time until Hallow Net says go.)" : ""; }
+        static string Thing(LoadResult r) { return r.Upload ? "upload" : "download"; }
+        static string Busy(LoadResult r) { return r.BusyIdle ? " (Something was already " + (r.Upload ? "uploading" : "downloading") + " during the idle part, so the real rise is probably bigger - pause it next time until Hallow Net says go.)" : ""; }
 
         static string WhereText(LoadResult r)
         {
             switch (r.Where)
             {
-                case LoadWhere.None: return "Your connection keeps its queues short - downloads and games get along fine.";
+                case LoadWhere.None: return "Your connection keeps its queues short - " + (r.Upload ? "uploads" : "downloads") + " and games get along fine.";
                 case LoadWhere.Home:
                     return "It starts at your router (" + Plus(r.RouterRiseMs) + " there): " + (r.WiFi ? "the Wi-Fi link to this PC fills up. A cable, 5 GHz / 6 GHz or sitting closer to the router helps." : "the home network or the router itself fills up. Try another cable or port, or a router that copes better with load.");
                 case LoadWhere.Line:
-                    return "Your router stays quick (" + Plus(r.RouterRiseMs) + " there), so the queue is beyond it - on the internet line (bufferbloat at the modem or the ISP). A router with Smart Queue / SQM (fq_codel, cake), or limiting downloads to a bit below your line's speed, fixes most of it.";
+                    return "Your router stays quick (" + Plus(r.RouterRiseMs) + " there), so the queue is beyond it - on the internet line (bufferbloat at the modem or the ISP). A router with Smart Queue / SQM (fq_codel, cake), or limiting " + (r.Upload ? "uploads to a bit below your line's upload speed" : "downloads to a bit below your line's speed") + ", fixes most of it.";
                 default:
                     return "Where it starts couldn't be split out (your router wasn't measured).";
             }
@@ -143,14 +161,14 @@ namespace HallowNet
             };
             line(r.WiFi ? "Your router (over Wi-Fi)" : "Your router", r.IdleRouter, r.LoadedRouter);
             line("Public target" + (r.IdlePublic != null && r.IdlePublic.Label != null ? " (" + r.IdlePublic.Label + ")" : ""), r.IdlePublic, r.LoadedPublic);
-            r.Lines.Add("Download while loaded: " + (double.IsNaN(r.AvgDownKBps) ? "couldn't be read" : Engine.Speed(r.AvgDownKBps) + " on average, " + Engine.Speed(r.PeakDownKBps) + " at most"));
-            r.Lines.Add(r.ReusedIdle ? "Idle readings: the last quiet 20 seconds from before the download (Hallow Net pings all the time)" : "Idle readings: measured just now (" + (double.IsNaN(r.IdleDownKBps) ? "traffic unknown" : Engine.Speed(r.IdleDownKBps) + " coming in") + ")");
+            r.Lines.Add((r.Upload ? "Upload" : "Download") + " while loaded: " +(double.IsNaN(r.AvgDownKBps) ? "couldn't be read" : Engine.Speed(r.AvgDownKBps) + " on average, " + Engine.Speed(r.PeakDownKBps) + " at most"));
+            r.Lines.Add(r.ReusedIdle ? "Idle readings: the last quiet 20 seconds from before the " + Thing(r) + " (Hallow Net pings all the time)" : "Idle readings: measured just now (" + (double.IsNaN(r.IdleDownKBps) ? "traffic unknown" : Engine.Speed(r.IdleDownKBps) + (r.Upload ? " going out" : " coming in")) + ")");
         }
 
         public static string Short(LoadResult r)
         {
             if (r == null) return "";
-            if (r.NoLoad) return "no download was running";
+            if (r.NoLoad) return r.Upload ? "no upload was running" : "no download was running";
             if (r.Grade == null) return r.Title;
             var where = r.Where == LoadWhere.Home ? " (at home)" : r.Where == LoadWhere.Line ? " (the internet line)" : "";
             return "grade " + r.Grade + (r.MostLost ? ", most pings lost" : ", +" + Ms(r.RiseMs)) + where;
@@ -173,6 +191,18 @@ namespace HallowNet
             }
             return null;
         }
+        // 1.5: the upload check wants seconds quiet both ways: 0 where down < quietDown AND up < quietUp, NaN otherwise (aligned on the newest)
+        public static double[] Both(double[] down, double[] up, double quietDown, double quietUp)
+        {
+            if (down == null || up == null) return null;
+            int n = Math.Min(down.Length, up.Length); var r = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                double d = down[down.Length - n + i], u = up[up.Length - n + i];
+                r[i] = !double.IsNaN(d) && !double.IsNaN(u) && d < quietDown && u < quietUp ? 0 : double.NaN;
+            }
+            return r;
+        }
         public static List<double> Take(List<PingSample> samples, DateTime end, int seconds)
         {
             if (samples == null) return null;
@@ -185,6 +215,7 @@ namespace HallowNet
     {
         public IPinger Pinger; public ITrafficCounter Traffic; public Func<DateTime> Now = () => DateTime.Now;
         public IPAddress Router, Public; public string PublicLabel = "1.1.1.1"; public bool WiFi;
+        public bool Upload;   // 1.5: the user's own upload (the send counter) instead of a download
         public int IdleSeconds = 20, LoadSeconds = 30, EveryMs = 500, TimeoutMs = 1000;
         public List<double> ReuseRouter, ReusePublic;   // the quiet window from the always-on pings (null = measure idle)
         public volatile int Progress; public volatile string Step = ""; public volatile bool Loaded;
@@ -201,15 +232,15 @@ namespace HallowNet
             if (Reusing) { ig = ReuseRouter; ip = ReusePublic; }
             else
             {
-                Step = "Measuring idle first - keep the download paused for " + IdleSeconds + " seconds";
+                Step = "Measuring idle first - keep the " + (Upload ? "upload" : "download") + " paused for " + IdleSeconds + " seconds";
                 double ipk; Phase(IdleSeconds, 0, idleShare, out ig, out ip, out idleKBps, out ipk);
             }
             Loaded = true;
-            Step = "Under load - start your download now if it isn't running (" + LoadSeconds + " seconds)";
+            Step = "Under load - start your " + (Upload ? "upload" : "download") + " now if it isn't running (" + LoadSeconds + " seconds)";
             List<double> lg, lp; double avg;
             Phase(LoadSeconds, idleShare, 100 - idleShare, out lg, out lp, out avg, out peak);
             Func<string, string, IPAddress, List<double>, HopStats> hop = (k, label, ipa, l) => ipa == null || l == null ? null : HopStats.Of(k, label, ipa, l);
-            Result = LoadClassifier.Classify(hop("gw", "your router", Router, ig), hop("pub", PublicLabel, Public, ip), hop("gw", "your router", Router, lg), hop("pub", PublicLabel, Public, lp), avg, peak, idleKBps, Reusing, WiFi);
+            Result = LoadClassifier.Classify(hop("gw", "your router", Router, ig), hop("pub", PublicLabel, Public, ip), hop("gw", "your router", Router, lg), hop("pub", PublicLabel, Public, lp), avg, peak, idleKBps, Reusing, WiFi, Upload);
             Result.When = Now(); Step = "Done"; Progress = 100;
         }
 
@@ -249,7 +280,7 @@ namespace HallowNet
             gw = g; pub = p;
             avgKBps = totalT > 0 ? total / totalT : double.NaN; peakKBps = peak;
         }
-        ulong? Read() { try { return Traffic == null ? null : Traffic.ReceivedBytes(); } catch { return null; } }
+        ulong? Read() { try { return Traffic == null ? null : Upload ? Traffic.SentBytes() : Traffic.ReceivedBytes(); } catch { return null; } }
         double One(IPAddress ip)
         {
             try { var r = Pinger.Send(ip, 64, TimeoutMs, null); return r.Status == PingStatus.Ok ? r.Ms : double.NaN; }
@@ -257,15 +288,22 @@ namespace HallowNet
         }
     }
 
-    // test mode, --snap and the tests: a receive counter that grows by a set rate per read (KB/s, given each EveryMs round)
+    // test mode, --snap and the tests: receive / send counters that grow by a set rate per read (KB/s, given each EveryMs round)
     public class FakeTraffic : ITrafficCounter
     {
         public double Bytes; public Func<int, double> KBpsAt = k => 0; public double SecondsPerRead = 0.5; public bool Broken; int reads;
+        public double UpBytes; public Func<int, double> UpKBpsAt = k => 0; int upReads;   // 1.5: the send counter
         public ulong? ReceivedBytes()
         {
             if (Broken) return null;
             lock (this) { Bytes += KBpsAt(reads++) * 1024 * SecondsPerRead; return (ulong)Bytes; }
         }
+        public ulong? SentBytes()
+        {
+            if (Broken) return null;
+            lock (this) { UpBytes += UpKBpsAt(upReads++) * 1024 * SecondsPerRead; return (ulong)UpBytes; }
+        }
         public int Reads { get { return reads; } }
+        public int UpReads { get { return upReads; } }
     }
 }

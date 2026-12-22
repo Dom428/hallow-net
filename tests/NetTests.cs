@@ -45,6 +45,10 @@ namespace HallowNet.Tests
                 Classifier_();
                 DiagnosisRuns();
                 LoadChecks();
+                LoadChecks15();
+                LoadBooks();
+                PublicPicks();
+                ToastActions();
                 GamePicking();
                 TablesAndWifi();
                 HelperParsing();
@@ -65,6 +69,7 @@ namespace HallowNet.Tests
                 NewPages();
                 Pages13();
                 Pages14();
+                Pages15();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();
@@ -980,7 +985,7 @@ namespace HallowNet.Tests
                     var tx = Texts(host); mw.Content = host.Child; host.Child = null; return tx;
                 };
                 mw.Go("diagnose"); var g = draw(1100);
-                Ok(g.Contains("UNDER LOAD (BUFFERBLOAT)") && g.Contains("Check under load") && !g.Contains("IDLE MEDIAN") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.4: the Diagnose page offers the check under load (" + lk + ")");
+                Ok(g.Contains("UNDER LOAD (BUFFERBLOAT)") && g.Contains("Check download") && !g.Contains("IDLE MEDIAN") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.4: the Diagnose page offers the check under load (" + lk + ")");
                 var early = Snaps.LoadCheck("good").Result; early.When = Snaps.When.AddMinutes(-30); lock (c.E.LoadHistory) c.E.LoadHistory.Add(early);
                 var lr = Snaps.LoadCheck("line"); c.E.Load = lr; c.E.LastLoad = lr.Result; lock (c.E.LoadHistory) c.E.LoadHistory.Add(lr.Result);
                 mw.Refresh(); g = draw(1100);
@@ -992,6 +997,220 @@ namespace HallowNet.Tests
                 c.E.Load = new LoadCheckRun { Progress = 50, Loaded = true, Step = "Under load - start your download now if it isn't running (30 seconds)" }; mw.Refresh(); g = draw(1100);
                 Ok(g.Contains("Checking...") && g.Any(x => x.StartsWith("Under load - start your download now")) && g.Any(x => x == "Checking under load - 50%"), "1.4: a check in progress shows its step and progress (" + lk + ")");
                 Ok(!c.E.StartDiagnosis() && !c.E.StartLoadCheck(), "1.4: no second check while one runs");
+                mw.CloseForReal(); c.E.Dispose();
+            }
+        }
+
+
+        // ---------------- 1.5: the upload check (the send counter), load.csv, the IPv6 public target, toast buttons
+        static void LoadChecks15()
+        {
+            var ul = Snaps.LoadCheck("up-line"); var u = ul.Result; var tr = (FakeTraffic)ul.Traffic;
+            Ok(u.Upload && u.Grade == "D" && u.Where == LoadWhere.Line && Near(u.AvgDownKBps, 2260, 100) && u.Text.Contains("with the upload running at") && u.Text.Contains("uploads to a bit below"), "1.5 upload: the send counter and a rise on the line -> graded like a download (" + u.Grade + ", +" + Math.Round(u.RiseMs) + " ms, " + Math.Round(u.AvgDownKBps) + " KB/s)");
+            Ok(tr.Reads == 0 && tr.UpReads == 102, "1.5 upload: only the send counter is read (" + tr.Reads + " receive / " + tr.UpReads + " send reads)");
+            Ok(u.Lines.Any(x => x.StartsWith("Upload while loaded: ")) && u.Lines.Any(x => x.EndsWith("going out)")) && ul.Step == "Done", "1.5 upload: its lines say upload");
+            var dl = Snaps.LoadCheck("line"); var dtr = (FakeTraffic)dl.Traffic;
+            Ok(!dl.Result.Upload && dtr.UpReads == 0 && dtr.Reads == 102, "1.5 upload: the download check still reads only the receive counter");
+            var un = Snaps.LoadCheck("up-none").Result;
+            Ok(un.Upload && un.NoLoad && un.Grade == null && un.Title == "No upload was running, so this can't tell" && un.Text.Contains("cloud backup") && LoadClassifier.Short(un) == "no upload was running", "1.5 upload: nothing sent -> can't tell, no grade");
+            var uh = Snaps.LoadCheck("up-home").Result;
+            Ok(uh.Upload && uh.Where == LoadWhere.Home && uh.Text.Contains("Wi-Fi"), "1.5 upload: the router itself rises -> at home");
+            // the thresholds: 150 KB/s is an upload but not a download
+            Func<double, double, HopStats> hs = (ms, n) => HopStats.Of("x", "x", A("1.1.1.1"), Enumerable.Repeat(ms, (int)n).ToList());
+            var up150 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(3, 20), hs(50, 20), 150, 200, 5, false, false, true);
+            var dn150 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(3, 20), hs(50, 20), 150, 200, 5, false, false, false);
+            var up90 = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(3, 20), hs(50, 20), 90, 200, 5, false, false, true);
+            Ok(up150.Grade == "C" && !up150.NoLoad && dn150.NoLoad && up90.NoLoad && LoadGrades.MinKBps(true) == 100 && LoadGrades.MinKBps(false) == 500, "1.5 upload: under 100 KB/s sent = no upload (a download needs 500 KB/s)");
+            var busy = LoadClassifier.Classify(hs(2, 20), hs(15, 20), hs(3, 20), hs(50, 20), 2000, 2200, 400, false, false, true);
+            Ok(busy.BusyIdle && busy.Text.Contains("already uploading"), "1.5 upload: an upload already running during the idle part is pointed out");
+            // the quiet window both ways
+            var now = new DateTime(2026, 12, 20, 20, 0, 0);
+            var down = Enumerable.Repeat(40.0, 40).ToArray();
+            var upBusy = Enumerable.Repeat(400.0, 40).ToArray();
+            var upQuiet = Enumerable.Repeat(10.0, 30).Concat(Enumerable.Repeat(2000.0, 10)).ToArray();
+            Ok(IdleWindow.Find(IdleWindow.Both(down, upBusy, LoadGrades.QuietKBps, LoadGrades.QuietUpKBps), now, 20, 1) == null, "1.5 upload: uploading the whole time -> no quiet window");
+            var e1 = IdleWindow.Find(IdleWindow.Both(down, upQuiet, LoadGrades.QuietKBps, LoadGrades.QuietUpKBps), now, 20, 1);
+            Ok(e1.HasValue && e1.Value == now.AddSeconds(-10), "1.5 upload: the quiet window ends where the upload started");
+            Ok(IdleWindow.Both(new[] { 1.0, 2.0, 3.0 }, new[] { 1.0, double.NaN }, 10, 10).Length == 2 && double.IsNaN(IdleWindow.Both(new[] { 1.0, 2.0, 3.0 }, new[] { 1.0, double.NaN }, 10, 10)[1]), "1.5 upload: the two series are lined up on the newest second; a missing reading isn't quiet");
+            // from the engine: an upload check goes beside the download one, on the Timeline and into load.csv's book
+            var t = new DateTime(2026, 12, 20, 20, 0, 0); FakeNet net; FakeProcesses procs;
+            var fp = FakePinger.Scenario("good");
+            var e = NewEngine(out net, out procs, () => t, fp); e.Games.Extra = () => new string[0];
+            net.List[0].DownKBps = 40; net.List[0].UpKBps = 10;
+            for (int i = 0; i < 40; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            net.List[0].UpKBps = 2400;
+            for (int i = 0; i < 6; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            e.FastLoad = true; e.Traffic = new FakeTraffic { KBpsAt = k => 30, UpKBpsAt = k => 2400 };
+            fp.Script["1.1.1.1"] = k => 15 + (e.Load != null && e.Load.Loaded ? 110 : 0) + (k % 3);
+            var finished = new List<LoadResult>(); e.LoadFinished = r => finished.Add(r);
+            Ok(e.StartUploadCheck(true) && e.Load.Upload && e.Load.Reusing && e.LastUpload != null && e.LastLoad == null && e.LastUpload.Grade == "D" && e.LastUpload.Upload, "1.5 engine: an upload check reuses the quiet seconds before the upload (" + (e.LastUpload == null ? "-" : e.LastUpload.Title) + ")");
+            Ok(e.Alerts.List().Any(x => x.Kind == EventKinds.Diag && x.Text.StartsWith("Check under load (upload): grade D")) && e.LoadBook.Count == 1 && e.LoadBook.List()[0].Upload && finished.Count == 1, "1.5 engine: the upload result is on the Timeline and kept for load.csv");
+            Ok(e.StartLoadCheck(true) && e.LastLoad != null && e.LastLoad.NoLoad && e.LastUpload.Grade == "D" && e.LoadBook.Count == 2 && finished.Count == 2, "1.5 engine: a download check after it keeps the upload grade beside it");
+            // downloads quiet but an upload running in the background for the whole 5 minutes: the download check may reuse, the upload check measures idle
+            net.List[0].UpKBps = 400; net.List[0].DownKBps = 40;
+            for (int i = 0; i < 300; i++) { t = t.AddSeconds(1); net.Advance(1); e.Tick(); e.Pings.ProbeAll(); }
+            Ok(e.StartUploadCheck(true) && !e.Load.Reusing && e.Load.Upload, "1.5 engine: the upload check's quiet window must be quiet on the upload side too");
+            Ok(e.StartLoadCheck(true) && e.Load.Reusing && !e.Load.Upload, "1.5 engine: ...while the download check can still reuse it");
+            e.Dispose();
+        }
+
+        static void LoadBooks()
+        {
+            var b = new LoadBook();
+            Ok(LoadBook.RowOf(new LoadResult { Title = "The check stopped" }) == null && !b.Add(new LoadResult { Title = "Nothing answered when idle" }) && b.Count == 0, "1.5 load.csv: a check that stopped or got no answers isn't kept");
+            var g = Snaps.LoadCheck("line").Result; var n = Snaps.LoadCheck("up-none").Result; var l = Snaps.LoadCheck("lost").Result;
+            Ok(b.Add(g) && b.Add(n) && b.Add(l) && b.Count == 3, "1.5 load.csv: graded and no-load checks are kept");
+            var line = LoadBook.Line(b.List()[0]);
+            Ok(line.StartsWith(Snaps.When.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) + ",down,C,") && line.Split(',').Length == 9 && line.Contains(",line,") && !Regex.IsMatch(line, @"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"), "1.5 load.csv: one line per check - numbers and words, no address (" + line + ")");
+            var back = b.List().Select(r => LoadBook.Parse(LoadBook.Line(r))).ToList();
+            Ok(back.Count == 3 && back[0].Grade == "C" && !back[0].Upload && Near(back[0].RiseMs, g.RiseMs, 0.06) && back[0].Where == LoadWhere.Line && back[1].Upload && back[1].NoLoad && back[1].Grade == null && back[2].MostLost && back[2].Grade == "F" && double.IsNaN(back[2].RiseMs), "1.5 load.csv: lines read back the same");
+            Ok(LoadBook.Parse("") == null && LoadBook.Parse("garbage") == null && LoadBook.Parse("2026-12-01T20:00:00,down,Z,1,1,line,1,0,0") == null && LoadBook.Parse("2026-12-01T20:00:00,sideways,A,1,1,line,1,0,0") == null
+                && LoadBook.Parse("2026-13-01T20:00:00,down,A,1,1,line,1,0,0") == null && LoadBook.Parse("2026-12-01T20:00:00,down,,1,1,line,1,0,0") == null && LoadBook.Parse("2026-12-01T20:00:00,down,A,1,1,line,1,0,0,extra") == null
+                && LoadBook.Parse("2026-12-01T20:00:00,up,B,12,1,somewhere,900,0,0").Where == LoadWhere.Unknown, "1.5 load.csv: broken lines are skipped, unknown words cleaned");
+            // the file: in the data folder (the test folder here), written atomically, read back, capped at 500
+            var f = Paths.LoadFile; madeFiles.Add(f); madeFiles.Add(f + ".tmp");
+            Ok(f == Path.Combine(Dir, "load.csv"), "1.5 load.csv: lives in the data folder (HALLOW_NET_TESTDIR in tests)");
+            b.Save(f); var b2 = new LoadBook(); b2.Load(f);
+            Ok(File.Exists(f) && File.ReadAllLines(f)[0] == LoadBook.Header && b2.Count == 3 && b2.List()[2].MostLost && !File.Exists(f + ".tmp"), "1.5 load.csv: saved and loaded again");
+            var big = new LoadBook(); var t0 = new DateTime(2026, 1, 5, 20, 0, 0);
+            for (int i = 0; i < 520; i++) big.AddRow(new LoadRow { T = t0.AddHours(i), Grade = "B", RiseMs = i % 29 });
+            Ok(big.Count == LoadBook.Keep && big.List()[0].T == t0.AddHours(20), "1.5 load.csv: only the last 500 checks are kept");
+            var sb = new StringBuilder(LoadBook.Header + "\n");
+            for (int i = 0; i < 620; i++) sb.Append(LoadBook.Line(new LoadRow { T = t0.AddHours(619 - i), Grade = "A", RiseMs = 1 })).Append(i % 50 == 0 ? "\nnot a line\n" : "\n");
+            File.WriteAllText(f, sb.ToString()); var b3 = new LoadBook(); b3.Load(f);
+            Ok(b3.Count == 500 && b3.List()[0].T == t0.AddHours(120) && b3.List()[499].T == t0.AddHours(619), "1.5 load.csv: a longer file is read oldest first and capped, junk lines skipped");
+            File.Delete(f);
+            var b4 = new LoadBook(); b4.Load(f);
+            Ok(b4.Count == 0, "1.5 load.csv: no file -> nothing kept, no error");
+            // the weeks: Monday starts the week, the typical check is the middle one, download and upload apart
+            Ok(LoadBook.WeekStart(new DateTime(2026, 12, 20, 23, 0, 0)) == new DateTime(2026, 12, 14) && LoadBook.WeekStart(new DateTime(2026, 12, 14, 0, 30, 0)) == new DateTime(2026, 12, 14) && LoadBook.WeekStart(new DateTime(2026, 12, 15)) == new DateTime(2026, 12, 14), "1.5 weeks: weeks start on Monday");
+            var w = new LoadBook(); var mon = new DateTime(2026, 12, 14, 20, 0, 0);
+            Action<DateTime, bool, double, bool, bool> add = (tt, upl, rise, lost, none) => w.AddRow(new LoadRow { T = tt, Upload = upl, Grade = none ? null : lost ? "F" : LoadGrades.Of(rise), RiseMs = lost || none ? double.NaN : rise, MostLost = lost, NoLoad = none });
+            add(mon, false, 40, false, false); add(mon.AddDays(1), false, 3, false, false); add(mon.AddDays(2), false, 0, true, false); add(mon.AddDays(3), false, 12, false, false);
+            add(mon.AddDays(4), true, 150, false, false); add(mon.AddDays(5), true, 0, false, true);
+            add(mon.AddDays(-7), false, 250, false, false); add(mon.AddDays(-21), true, 20, false, false);
+            var weeks = w.Weeks(8);
+            Ok(weeks.Count == 3 && weeks[0].Start == mon.Date && weeks[1].Start == mon.Date.AddDays(-7) && weeks[2].Start == mon.Date.AddDays(-21), "1.5 weeks: newest first, only weeks with checks");
+            var d0 = weeks[0].Down;
+            Ok(d0.Checks == 4 && d0.Typical == "B" && Near(d0.TypicalRiseMs, 12, 1e-9) && d0.Best == "A" && d0.Worst == "F" && d0.NoLoad == 0, "1.5 weeks: the typical download check is the middle one, the worst counts most pings lost (" + d0.Typical + " / " + d0.Worst + ")");
+            Ok(weeks[0].Up.Checks == 1 && weeks[0].Up.Typical == "D" && weeks[0].Up.NoLoad == 1 && weeks[1].Up.Checks == 0 && weeks[1].Up.Typical == null && weeks[1].Down.Typical == "F" && weeks[2].Down.Checks == 0 && weeks[2].Up.Typical == "B", "1.5 weeks: uploads apart from downloads; no-load checks counted, not graded");
+            Ok(w.Weeks(1).Count == 1 && w.Weeks(0).Count == 0, "1.5 weeks: at most the weeks asked for");
+            var lostOnly = LoadBook.Side(new[] { new LoadRow { Grade = "F", MostLost = true } });
+            Ok(lostOnly.TypicalLost && double.IsNaN(lostOnly.TypicalRiseMs) && lostOnly.Typical == "F", "1.5 weeks: a week of lost pings says so");
+        }
+
+        static void PublicPicks()
+        {
+            Ok(PublicPick.IsCgnat(A("100.64.0.1")) && PublicPick.IsCgnat(A("100.127.255.254")) && !PublicPick.IsCgnat(A("100.128.0.1")) && !PublicPick.IsCgnat(A("100.63.255.255")) && PublicPick.IsCgnat(A("192.0.0.2")) && !PublicPick.IsCgnat(A("192.0.0.9")) && !PublicPick.IsCgnat(A("10.0.0.1")) && !PublicPick.IsCgnat(A("2001:db8::1")), "1.5 IPv6: carrier-grade NAT ranges (100.64.0.0/10, 192.0.0.0/29)");
+            Ok(PublicPick.GlobalV6(A("2001:db8:5::42")) && PublicPick.GlobalV6(A("2a02:1810::7")) && !PublicPick.GlobalV6(A("fe80::1")) && !PublicPick.GlobalV6(A("fd12::1")) && !PublicPick.GlobalV6(A("2001:0:4136::1")) && !PublicPick.GlobalV6(A("2002:c000:204::1")) && !PublicPick.GlobalV6(A("::1")) && !PublicPick.GlobalV6(A("192.168.1.42")), "1.5 IPv6: native global IPv6 only (not link-local, ULA, Teredo, 6to4, loopback)");
+            Ok(PublicPick.UsableV4(A("192.168.1.42")) && PublicPick.UsableV4(A("198.51.100.7")) && !PublicPick.UsableV4(A("100.72.1.5")) && !PublicPick.UsableV4(A("169.254.3.4")) && !PublicPick.UsableV4(A("0.0.0.0")) && !PublicPick.UsableV4(A("127.0.0.1")), "1.5 IPv6: usable IPv4 addresses");
+            var ll = new[] { A("fe80::1") };
+            Func<string[], string[], bool, bool, PublicChoice> dec = (ad, gw, r4, r6) => PublicPick.Decide(ad.Select(A), gw.Select(A), r4, r6);
+            var dual = dec(new[] { "192.168.1.42", "2001:db8:5::42", "fe80::42" }, new[] { "192.168.1.1", "fe80::1" }, true, true);
+            Ok(!dual.V6 && dual.Why == null, "1.5 IPv6: dual stack with a normal IPv4 address -> keeps 1.1.1.1");
+            var v6only = dec(new[] { "2001:db8:5::42", "fe80::42" }, new[] { "fe80::1" }, false, true);
+            Ok(v6only.V6 && v6only.Why.Contains("no IPv4 route"), "1.5 IPv6: no IPv4 route -> the IPv6 target");
+            var noGw4 = dec(new[] { "192.168.1.42", "2001:db8:5::42" }, new[] { "fe80::1" }, true, true);
+            Ok(noGw4.V6 && noGw4.Why.Contains("no IPv4 gateway"), "1.5 IPv6: an IPv4 route but no IPv4 gateway on the adapter -> the IPv6 target");
+            var cg = dec(new[] { "100.72.1.5", "2001:db8:5::42" }, new[] { "100.64.0.1", "fe80::1" }, true, true);
+            Ok(cg.V6 && cg.Why.Contains("carrier-grade NAT"), "1.5 IPv6: only a carrier-grade NAT IPv4 address -> the IPv6 target");
+            var apipa = dec(new[] { "169.254.3.4", "2001:db8:5::42" }, new[] { "192.168.1.1", "fe80::1" }, true, true);
+            Ok(apipa.V6 && apipa.Why.Contains("self-assigned"), "1.5 IPv6: only a self-assigned IPv4 address -> the IPv6 target");
+            Ok(!dec(new[] { "100.72.1.5" }, new[] { "100.64.0.1" }, true, false).V6 && !dec(new[] { "100.72.1.5", "2001:db8:5::42" }, new[] { "100.64.0.1" }, true, true).V6
+                && !dec(new[] { "100.72.1.5", "fe80::42", "fd12::42" }, new[] { "100.64.0.1", "fe80::1" }, true, true).V6 && !dec(new[] { "2001:db8:5::42" }, new[] { "fe80::1" }, false, false).V6
+                && !PublicPick.Decide(null, null, false, false).V6, "1.5 IPv6: no working IPv6 (no route, no IPv6 gateway, no global address) -> never the IPv6 target");
+            Ok(PublicPick.Target("1.1.1.1", true, v6only).Equals(PublicPick.V6Ip) && PublicPick.Target("1.1.1.1", false, v6only).Equals(PublicPick.V4Ip) && PublicPick.Target("9.9.9.9", true, v6only).ToString() == "9.9.9.9"
+                && PublicPick.Target("1.1.1.1", true, dual).Equals(PublicPick.V4Ip) && PublicPick.Target("1.1.1.1", true, null).Equals(PublicPick.V4Ip) && PublicPick.Target("nonsense", true, v6only) == null, "1.5 IPv6: only the default 1.1.1.1 is swapped, only when switched on; your own address is kept");
+            // the engine on a made-up IPv6-only network (FakeNet's routing table, no packets)
+            var t = new DateTime(2026, 12, 20, 20, 0, 0); FakeNet net; FakeProcesses procs;
+            var e = NewEngine(out net, out procs, () => t, FakePinger.Scenario("good")); e.Games.Extra = () => new string[0];
+            e.Tick();
+            Ok(e.PublicIp.Equals(PublicPick.V4Ip) && !e.PublicIsAutoV6 && e.Active != null, "1.5 IPv6 engine: an IPv4 network pings 1.1.1.1 as before");
+            net.NoV4Route = true; net.NoV6Route = false;
+            net.List[0].Info.Addresses.Add(A("2001:db8:5:1::42")); net.List[0].Info.Gateways.Add(A("fe80::1"));
+            t = t.AddSeconds(1); e.Tick();
+            Ok(e.Active != null && e.Active.Id == net.List[0].Info.Id && e.PublicIp.Equals(PublicPick.V6Ip) && e.PublicIsAutoV6 && e.Pings.Get(TargetKeys.Public) != null && e.Pings.Get(TargetKeys.Public).Target.Equals(PublicPick.V6Ip), "1.5 IPv6 engine: no IPv4 route -> the adapter is found by the IPv6 route and 2606:4700:4700::1111 is pinged");
+            Ok(e.Alerts.List().Any(x => x.Kind == EventKinds.Switch && x.Text.StartsWith("Public target: pinging 2606:4700:4700::1111 (IPv6)")), "1.5 IPv6 engine: the switch is on the Timeline");
+            e.S.PublicAutoV6 = false; e.UpdateTargets();
+            Ok(e.PublicIp.Equals(PublicPick.V4Ip) && !e.PublicIsAutoV6 && e.Pings.Get(TargetKeys.Public).Target.Equals(PublicPick.V4Ip), "1.5 IPv6 engine: switched off -> 1.1.1.1 again");
+            e.S.PublicAutoV6 = true; e.S.PublicTarget = "9.9.9.9"; t = t.AddSeconds(1); e.Tick();
+            Ok(e.PublicIp.ToString() == "9.9.9.9" && !e.PublicIsAutoV6, "1.5 IPv6 engine: an address you typed is never changed");
+            e.S.PublicTarget = "1.1.1.1"; t = t.AddSeconds(1); e.Tick();
+            net.NoV4Route = false; t = t.AddSeconds(1); e.Tick();
+            Ok(e.PublicIp.ToString() == "1.1.1.1" && e.Alerts.List().Any(x => x.Text == "Public target: back to 1.1.1.1 (this network has IPv4 again)."), "1.5 IPv6 engine: IPv4 back (a normal address) -> back to 1.1.1.1, on the Timeline");
+            var st = e.StatusNumbers(); var json = string.Join(",", st.Select(kv => kv.Key + "=" + kv.Value));
+            Ok(!json.Contains("2606") && !json.Contains("2001:db8"), "1.5 IPv6 engine: status numbers carry no IPv6 address");
+            e.Dispose();
+            // settings: on by default, and on in older settings files
+            var sf = Path.Combine(Paths.Dir, "settings.json"); madeFiles.Add(sf); File.WriteAllText(sf, "{\"PublicOn\":true,\"PublicTarget\":\"1.1.1.1\"}");
+            Ok(new NetSettings().PublicAutoV6 && NetSettings.Load().PublicAutoV6, "1.5 IPv6: on by default and in older settings files");
+            File.WriteAllText(sf, "{\"PublicAutoV6\":false}");
+            Ok(!NetSettings.Load().PublicAutoV6, "1.5 IPv6: switching it off is remembered");
+            File.Delete(sf);
+        }
+
+        static void ToastActions()
+        {
+            var plain = Toasts.Xml("Ping spike", "210 ms");
+            var sum = Toasts.Xml("While you played VALORANT", "3 ping spikes & 1 big download.", Toasts.SummaryButtons);
+            var doc = new System.Xml.XmlDocument(); doc.LoadXml(sum); var acts = doc.SelectNodes("/toast/actions/action");
+            Ok(!plain.Contains("<actions>") && acts.Count == 2 && acts[0].Attributes["content"].Value == "Open Timeline" && acts[0].Attributes["arguments"].Value == "net timeline" && acts[1].Attributes["content"].Value == "Run the check" && acts[1].Attributes["arguments"].Value == "net diagnose"
+                && acts[0].Attributes["activationType"].Value == "foreground" && doc.DocumentElement.Attributes["launch"].Value == "net timeline", "1.5 toasts: the after-game summary carries Open Timeline / Run the check (foreground buttons)");
+            var odd = Toasts.Xml("a", "b", new[] { new ToastButton("Say \"hi\" <&>", "x&y") }); var d2 = new System.Xml.XmlDocument(); d2.LoadXml(odd);
+            Ok(d2.SelectSingleNode("/toast/actions/action").Attributes["content"].Value == "Say \"hi\" <&>" && d2.SelectSingleNode("/toast/actions/action").Attributes["arguments"].Value == "x&y" && doc.SelectSingleNode("//text[2]").InnerText.Contains("&"), "1.5 toasts: labels, arguments and text are escaped");
+            Ok(Toasts.Route("net diagnose") == "diagnose" && Toasts.Route("NET Diagnose ") == "diagnose" && Toasts.Route("diagnose") == "diagnose" && Toasts.Route("net timeline") == "timeline" && Toasts.Route(null) == "timeline" && Toasts.Route("") == "timeline" && Toasts.Route("net quit") == "timeline", "1.5 toasts: a click on Run the check -> diagnose; the toast itself, Open Timeline or anything else -> the Timeline");
+            // the summary goes to the toast with buttons, everything else to the plain one
+            var now = new DateTime(2026, 12, 20, 20, 0, 0);
+            var a = new AlertCenter { Now = () => now, Mode = () => AlertModes.All };
+            var plainShown = new List<string>(); var sumShown = new List<string>();
+            a.Toast = (x, y) => plainShown.Add(x); a.SummaryToast = (x, y) => sumShown.Add(x + " | " + y);
+            a.Raise(EventKinds.Spike, "Ping spike: 200 ms", true, true); a.GameEnded("VALORANT");
+            a.Raise(EventKinds.Loss, "Losing 8%", true, false);
+            Ok(sumShown.Count == 1 && sumShown[0].StartsWith("While you played VALORANT | 1 ping spike") && plainShown.Count == 1 && plainShown[0] == "Losing packets" && a.Sent.Count == 2, "1.5 toasts: only the after-game summary gets the buttons");
+            var b = new AlertCenter { Now = () => now, Mode = () => AlertModes.All }; var old = new List<string>(); b.Toast = (x, y) => old.Add(x);
+            b.Raise(EventKinds.Spike, "s", true, true); b.GameEnded(null);
+            Ok(old.Count == 1 && old[0] == "While you were in full screen", "1.5 toasts: without the button toast the summary still goes out the old way");
+            var c = new AlertCenter { Now = () => now, Mode = () => AlertModes.None }; var none = new List<string>(); c.SummaryToast = (x, y) => none.Add(x);
+            c.Raise(EventKinds.Spike, "s", true, true); c.GameEnded("VALORANT");
+            Ok(none.Count == 0, "1.5 toasts: 'no alerts at all' -> no summary, no buttons");
+        }
+
+        // ---------------- 1.5: the screens - upload beside download, the weeks, the IPv6 note, the Settings switch
+        static void Pages15()
+        {
+            foreach (var light in new[] { false, true })
+            {
+                Look.IsLight = light; Program.LoadTheme(Application.Current);
+                var c = Snaps.Seeded(); var mw = new MainWindow(c); var lk = light ? "light" : "dark";
+                Func<double, List<string>> draw = width =>
+                {
+                    var content = (UIElement)mw.Content; mw.Content = null; var host = new System.Windows.Controls.Border { Width = width, Child = content };
+                    host.Measure(new Size(width, double.PositiveInfinity)); host.Arrange(new Rect(host.DesiredSize));
+                    var tx = Texts(host); mw.Content = host.Child; host.Child = null; return tx;
+                };
+                mw.Go("diagnose"); var g = draw(1100);
+                Ok(g.Contains("DOWNLOAD") && g.Contains("UPLOAD") && g.Count(x => x == "Not checked yet") == 2 && g.Contains("Check download") && g.Contains("Check upload") && g.Contains("OVER THE WEEKS") && g.Contains("WEEK OF") && g.Any(x => x.EndsWith(" checks") || x.EndsWith(" check")) && !g.Any(x => x.StartsWith("Couldn't draw")), "1.5: Diagnose shows both grades (none yet), both buttons and the weeks from load.csv (" + lk + ")");
+                var dn = Snaps.LoadCheck("line"); c.E.LastLoad = dn.Result;
+                var up = Snaps.LoadCheck("up-line"); up.Result.When = Snaps.When.AddMinutes(2); c.E.Load = up; c.E.LastUpload = up.Result;
+                lock (c.E.LoadHistory) { c.E.LoadHistory.Add(dn.Result); c.E.LoadHistory.Add(up.Result); }
+                mw.Refresh(); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("RESULT · UPLOAD")) && g.Contains(up.Result.Title) && g.Any(x => x.StartsWith("+") && x.EndsWith("(the internet line)")) && g.Any(x => x.Contains("Download: grade C")) && g.Contains("2.2 MB/s"), "1.5: the latest check (an upload) is shown, the download grade beside it, the download in the earlier list (" + lk + ")");
+                g = draw(900);
+                Ok(g.Contains("UPLOAD") && g.Contains("OVER THE WEEKS") && !g.Any(x => x.StartsWith("Couldn't draw")), "1.5: the upload result and the weeks at the narrowest window (" + lk + ")");
+                c.E.Load = new LoadCheckRun { Progress = 40, Loaded = true, Upload = true, Step = "Under load - start your upload now if it isn't running (30 seconds)" }; mw.Refresh(); g = draw(1100);
+                Ok(g.Contains("Checking now...") && g.Contains("Checking...") && g.Contains("Check download") && g.Any(x => x == "Checking upload under load - 40%"), "1.5: an upload check in progress shows on its own tile, button and the status bar (" + lk + ")");
+                Ok(!c.E.StartUploadCheck() && !c.E.StartLoadCheck() && !c.E.StartDiagnosis(), "1.5: no second check while an upload check runs");
+                c.E.Load = null; c.E.LoadBook.Clear(); mw.Refresh(); g = draw(1100);
+                Ok(g.Any(x => x.EndsWith("nothing yet.")) && !g.Contains("WEEK OF"), "1.5: nothing kept yet -> the weeks say so (" + lk + ")");
+                mw.Go("ping"); g = draw(1100);
+                Ok(!g.Any(x => x.StartsWith("The public target is 2606")), "1.5: on an IPv4 network the Ping page has no IPv6 note (" + lk + ")");
+                mw.Go("settings"); g = draw(1100);
+                Ok(g.Contains("Use 2606:4700:4700::1111 (IPv6) when this network only has IPv6") && g.Any(x => x.StartsWith("Only while the target is 1.1.1.1")), "1.5: Settings has the IPv6 switch (" + lk + ")");
+                var n6 = (FakeNet)c.E.Net; n6.NoV4Route = true; n6.NoV6Route = false; n6.List[0].Info.Addresses.Add(A("2001:db8:5:1::42")); n6.List[0].Info.Gateways.Add(A("fe80::1"));
+                c.E.Tick(); mw.Refresh(); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("In use now: this network has no IPv4 route")) && g.Any(x => x.Contains("the public target (2606:4700:4700::1111)")), "1.5: Settings says the IPv6 target is in use (" + lk + ")");
+                mw.Go("ping"); g = draw(1100);
+                Ok(g.Any(x => x.StartsWith("The public target is 2606:4700:4700::1111 (IPv6) instead of 1.1.1.1")) && g.Contains("   2606:4700:4700::1111"), "1.5: the Ping page says why it pings IPv6 (" + lk + ")");
                 mw.CloseForReal(); c.E.Dispose();
             }
         }

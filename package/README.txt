@@ -1,9 +1,18 @@
-HALLOW NET 1.4 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.5 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.5
+- Upload bufferbloat (Diagnose > Under load > Check upload): the same check while your own upload runs - a cloud backup or a video
+  upload. Its grade sits beside the download grade. Hallow Net never uploads anything itself.
+- Checks under load are kept (the last 500, on this PC only) and the Diagnose page shows the grade over the weeks.
+- On a network with only IPv6 to the internet (or only a shared carrier-grade NAT IPv4 address), the public target becomes
+  2606:4700:4700::1111 instead of 1.1.1.1 - switch it off in Settings > Ping targets. An address you typed is never changed.
+- The summary after a game has two buttons: Open Timeline and Run the check (Windows notifications only - the tray balloon can't
+  carry buttons; clicking it opens the Timeline).
 
 WHAT'S NEW IN 1.4
 - Check under load (Diagnose > Under load): does your ping rise when something downloads (bufferbloat)? Start a big download
@@ -68,7 +77,7 @@ PRIVACY
   limit you add yourself (through Windows' prompt; gone after a restart).
 
 UNINSTALL
-Windows Settings > Apps > Hallow Net > Uninstall. The history (and the per-game history) is always removed. Upload limits end
+Windows Settings > Apps > Hallow Net > Uninstall. The history (the per-game and per-app history, and the checks under load) is always removed. Upload limits end
 with the next Windows restart (or remove them in Settings first).
 
 Icons: Font Awesome Free by Fonticons, Inc. (CC BY 4.0) - see FontAwesome-LICENSE.txt.

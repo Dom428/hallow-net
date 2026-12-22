@@ -178,10 +178,19 @@ namespace HallowNet
         }
 
         [DllImport("iphlpapi.dll")] static extern int GetBestInterface(uint dest, out uint index);
+        // 1.5: IPv6 targets: GetBestInterfaceEx with a SOCKADDR_IN6 (28 bytes: family 23, port, flow info, address at 8, scope id) - also
+        // only a routing-table lookup, no packet
+        [DllImport("iphlpapi.dll")] static extern int GetBestInterfaceEx(byte[] destAddr, out uint index);
         public int PublicIndex(IPAddress target)
         {
             try
             {
+                if (target != null && target.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    var sa = new byte[28]; sa[0] = 23; sa[1] = 0;   // AF_INET6, little-endian
+                    Array.Copy(target.GetAddressBytes(), 0, sa, 8, 16);
+                    uint i6; return GetBestInterfaceEx(sa, out i6) == 0 ? (int)i6 : -1;
+                }
                 if (target == null || target.AddressFamily != AddressFamily.InterNetwork) target = IPAddress.Parse("1.1.1.1");
                 uint idx; var b = target.GetAddressBytes();
                 return GetBestInterface(BitConverter.ToUInt32(b, 0), out idx) == 0 ? (int)idx : -1;

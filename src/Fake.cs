@@ -72,7 +72,13 @@ namespace HallowNet
                 return List.Select(a => { var i = a.Info; i.InOctets = (ulong)a.In; i.OutOctets = (ulong)a.Out; return i; }).ToList();
         }
         static double Wobble(double v, DateTime now) { if (v <= 0) return v; var t = now.Ticks / 1e7; return Math.Max(40, 420 + 260 * Math.Sin(t / 7.0) + 140 * Math.Sin(t / 2.3)); }
-        public int PublicIndex(IPAddress target) { var a = PublicId != null ? Get(PublicId) : List.FirstOrDefault(x => x.Info.Up); return a == null ? -1 : a.Info.Index; }
+        public bool NoV4Route, NoV6Route = true;  // 1.5: the made-up routing table - by default IPv4 only (like FakeNet's adapters)
+        public int PublicIndex(IPAddress target)
+        {
+            bool v6 = target != null && target.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+            if (v6 ? NoV6Route : NoV4Route) return -1;
+            var a = PublicId != null ? Get(PublicId) : List.FirstOrDefault(x => x.Info.Up); return a == null ? -1 : a.Info.Index;
+        }
         public List<TcpConn> Tcp() { lock (TcpRows) return TcpRows.ToList(); }
         public List<UdpEp> Udp() { lock (UdpRows) return UdpRows.ToList(); }
         public WifiInfo Wifi(AdapterInfo a, bool includeName)

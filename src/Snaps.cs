@@ -51,6 +51,8 @@ namespace HallowNet
                     var e1 = LoadCheck("bloat").Result; e1.When = When.AddMinutes(-190); c.E.LoadHistory.Add(e1);
                     var e2 = LoadCheck("good").Result; e2.When = When.AddMinutes(-35); c.E.LoadHistory.Add(e2);
                 }
+                // 1.5: an earlier upload check (grade D on the line) beside the download grade, and the made-up weeks in load.csv
+                var up0 = LoadCheck("up-line").Result; up0.When = When.AddMinutes(-60); c.E.LastUpload = up0;
                 foreach (var lk in new[] { "line", "home", "none", "lost" })
                 {
                     var lr = LoadCheck(lk); c.E.Load = lr; c.E.LastLoad = lr.Result;
@@ -62,6 +64,23 @@ namespace HallowNet
                 var keepLoad = c.E.Load;
                 c.E.Load = new LoadCheckRun { Progress = 62, Loaded = true, Step = "Under load - start your download now if it isn't running (30 seconds)" };
                 shot("diagnose", "diagnose-load-running");
+                // 1.5: upload checks - finished on the line (the latest, so it's the one shown), at home, with no upload running, and one in progress
+                c.E.LastLoad = LoadCheck("line").Result;
+                foreach (var uk in new[] { "up-line", "up-home", "up-none" })
+                {
+                    var ur = LoadCheck(uk); c.E.Load = ur; c.E.LastUpload = ur.Result; ur.Result.When = When.AddMinutes(1);
+                    lock (c.E.LoadHistory) c.E.LoadHistory.Add(ur.Result);
+                    shot("diagnose", "diagnose-load-" + uk);
+                    if (uk == "up-line") { narrow("diagnose", "diagnose-load-up-line"); window("diagnose", "diagnose-load-up-line"); }
+                    lock (c.E.LoadHistory) c.E.LoadHistory.Remove(ur.Result);
+                }
+                c.E.Load = new LoadCheckRun { Progress = 30, Loaded = false, Upload = true, Step = "Measuring idle first - keep the upload paused for 20 seconds" };
+                shot("diagnose", "diagnose-load-up-running");
+                // 1.5: nothing checked yet and nothing kept (a fresh install)
+                var keptRows = c.E.LoadBook.List(); c.E.LoadBook.Clear(); var kd = c.E.LastLoad; var ku = c.E.LastUpload; List<LoadResult> kh; lock (c.E.LoadHistory) { kh = c.E.LoadHistory.ToList(); c.E.LoadHistory.Clear(); }
+                c.E.Load = null; c.E.LastLoad = null; c.E.LastUpload = null;
+                shot("diagnose", "diagnose-load-empty");
+                foreach (var row in keptRows) c.E.LoadBook.AddRow(row); c.E.LastLoad = kd; c.E.LastUpload = up0; lock (c.E.LoadHistory) c.E.LoadHistory.AddRange(kh);
                 c.E.Load = keepLoad; c.E.LastLoad = keepLoad.Result;
                 shot("timeline", "timeline"); narrow("timeline", "timeline");
                 shot("history", "history"); narrow("history", "history");
@@ -106,6 +125,17 @@ namespace HallowNet
                 mt = mt.AddSeconds(5); c.E.RefreshApps(); c.E.UpdateTargets();
                 shot("ping", "ping-match-none");
                 mw.CloseForReal();
+                // 1.5: a network with no IPv4 route to the internet (only IPv6): the public target becomes 2606:4700:4700::1111
+                var c6 = Seeded(); var n6 = (FakeNet)c6.E.Net; var p6 = (FakePinger)c6.E.Pinger;
+                n6.NoV4Route = true; n6.NoV6Route = false;
+                n6.List[0].Info.Addresses.Add(FakeNet.A("2001:db8:5:1::42")); n6.List[0].Info.Gateways.Add(FakeNet.A("fe80::1"));
+                p6.Script[PublicPick.V6] = k => k % 113 == 60 ? 88 : 17 + ((k * 31) % 10) * 0.4;
+                var t6 = When.AddSeconds(-300); c6.E.Now = () => t6;
+                for (int i = 0; i < 300; i++) { t6 = When.AddSeconds(-300 + i); n6.Advance(1); c6.E.Tick(); c6.E.Pings.ProbeAll(); }
+                var mw6 = new MainWindow(c6);
+                mw6.Go("ping"); Snap.Save(mw6, Path.Combine(into, "ping-v6.png"), 1100, 0);
+                mw6.Go("settings"); Snap.Save(mw6, Path.Combine(into, "settings-v6.png"), 1100, 0); Snap.Save(mw6, Path.Combine(into, "settings-v6-narrow.png"), mw6.MinWidth, 0);
+                mw6.CloseForReal();
             }
             Console.WriteLine("Snapshots in " + dir);
         }
@@ -157,16 +187,18 @@ namespace HallowNet
         // 1.4: a finished check under load on a scripted network (no sleeping, no packets, no download): the pings and the receive
         // counter switch from idle to loaded when the run does. Kinds: good (A), line (bufferbloat on the internet line), home (the
         // Wi-Fi fills up), bloat (F by rise), lossy (D with lost pings), lost (most pings lost), none (no download running)
+        // 1.5: "up-<kind>" = the same while the user's own upload runs (the send counter: about 2.2 MB/s, 30 KB/s for "up-none")
         public static LoadCheckRun LoadCheck(string kind)
         {
+            bool up = kind.StartsWith("up-"); if (up) kind = kind.Substring(3);
             var p = new FakePinger(); var tr = new FakeTraffic();
-            var run = new LoadCheckRun { Pinger = p, Traffic = tr, Fast = true, Now = () => When, Router = IPAddress.Parse("192.168.1.1"), Public = IPAddress.Parse("1.1.1.1"), PublicLabel = "1.1.1.1", WiFi = true };
+            var run = new LoadCheckRun { Pinger = p, Traffic = tr, Fast = true, Now = () => When, Router = IPAddress.Parse("192.168.1.1"), Public = IPAddress.Parse("1.1.1.1"), PublicLabel = "1.1.1.1", WiFi = true, Upload = up };
             Func<double, double, Func<int, double>> steady = (b, w) => k => b + w * ((k * 7919) % 10) / 10.0;
             Func<int, double> gwIdle = steady(2.5, 1.5), pubIdle = steady(15, 3), gwLoad = gwIdle, pubLoad = pubIdle;
             switch (kind)
             {
                 case "good": gwLoad = steady(3, 1.5); pubLoad = steady(17, 3); break;
-                case "line": gwLoad = steady(3.5, 2); pubLoad = steady(58, 14); break;
+                case "line": gwLoad = steady(3.5, 2); pubLoad = up ? steady(95, 20) : steady(58, 14); break;
                 case "home": gwLoad = steady(40, 12); pubLoad = steady(55, 14); break;
                 case "bloat": gwLoad = steady(4, 2); pubLoad = steady(260, 60); break;
                 case "lossy": gwLoad = steady(4, 2); pubLoad = k => k % 5 == 4 ? double.NaN : 140 + 30 * ((k * 7919) % 10) / 10.0; break;
@@ -174,7 +206,8 @@ namespace HallowNet
             }
             p.Script["192.168.1.1"] = k => run.Loaded ? gwLoad(k) : gwIdle(k);
             p.Script["1.1.1.1"] = k => run.Loaded ? pubLoad(k) : pubIdle(k);
-            tr.Bytes = 8.2e9; tr.KBpsAt = k => run.Loaded ? (kind == "none" ? 45 : 6200 + 300 * ((k * 31) % 7) / 7.0) : 18;
+            tr.Bytes = 8.2e9; tr.KBpsAt = k => run.Loaded && !up ? (kind == "none" ? 45 : 6200 + 300 * ((k * 31) % 7) / 7.0) : 18;
+            tr.UpBytes = 1.1e9; tr.UpKBpsAt = k => run.Loaded && up ? (kind == "none" ? 30 : 2200 + 150 * ((k * 31) % 7) / 7.0) : 6;
             run.Run();
             return run;
         }
@@ -245,7 +278,27 @@ namespace HallowNet
             // 1.3: per-app history switched on with 24 invented hours, and an account that's in Performance Log Users (made up)
             c.S.KeepAppHistory = true; SeedApps(e.AppHistory, nowM);
             TraceRights.GroupSids = () => new[] { "S-1-1-0", "S-1-5-32-545", TraceRights.PerformanceLogUsers };
+            // 1.5: seven made-up weeks of checks under load (load.csv): downloads getting better after a router change, uploads bad
+            SeedLoads(e.LoadBook);
             return c;
+        }
+
+        // 1.5: invented checks under load - a few a week for 7 weeks; the download grade improves (an SQM router, 3 weeks ago), the
+        // upload stays on the line; a couple of checks where nothing was running
+        public static void SeedLoads(LoadBook book)
+        {
+            book.Clear(); var rnd = new Random(5);
+            var start = LoadBook.WeekStart(When).AddDays(-42);
+            for (int w = 0; w < 7; w++)
+                for (int k = 0; k < 2 + (w % 3); k++)
+                {
+                    var t = start.AddDays(7 * w + rnd.Next(0, 6)).AddHours(18 + rnd.Next(0, 5)).AddMinutes(rnd.Next(0, 60));
+                    if (t > When) continue;
+                    bool upl = k == 1 && w % 2 == 0;
+                    double rise = upl ? 70 + rnd.Next(0, 90) : w < 4 ? 35 + rnd.Next(0, 60) : 2 + rnd.Next(0, 18);
+                    bool none = k == 2 && w == 3;
+                    book.AddRow(new LoadRow { T = t, Upload = upl, Grade = none ? null : LoadGrades.Of(rise), RiseMs = none ? double.NaN : rise, RouterRiseMs = none ? double.NaN : 1 + rnd.Next(0, 3), Where = none ? LoadWhere.Unknown : rise < 5 ? LoadWhere.None : LoadWhere.Line, AvgKBps = none ? 40 : upl ? 2200 : 6100, NoLoad = none });
+                }
         }
 
         // 1.3: invented per-app minutes matching the invented day: browsing, music, the evening games with voice chat, Steam's big

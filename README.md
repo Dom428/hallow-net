@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.5:** **Upload bufferbloat** (Diagnose > Under load > **Check upload**): the same check while *your own* upload runs - a cloud backup, a video upload - reading the adapter's send counter instead of the receive counter (under 100 KB/s sent on average = "No upload was running, so this can't tell"); its grade sits **beside the download grade** at the top of the section, and the newest of the two is shown in full. **Results kept across restarts**: every check under load goes into `load.csv` (the last 500, on this PC only), and the section shows **the grade over the weeks** - the typical check of each week and its worst, downloads and uploads side by side. **IPv6 public target when IPv4 is CGNAT-only**: when the network has no IPv4 of its own to the internet (no IPv4 route, no usable IPv4 address, or only a shared carrier-grade NAT address in 100.64.0.0/10), the default 1.1.1.1 becomes `2606:4700:4700::1111` - said on the Ping page and in Settings, switchable (Settings > Ping targets), and never for an address you typed. **Toast actions**: the after-game summary toast has **Open Timeline** and **Run the check** buttons (a Windows toast's own buttons; the tray balloon fallback can't carry buttons - clicking it opens the Timeline).
+
 **What's new in 1.4:** **Check under load** (Diagnose > Under load): does your ping rise when something downloads (bufferbloat)? Start a big download yourself - a Steam update, a game install - and click **Check under load**. Hallow Net takes the last quiet 20 seconds of its always-on pings from before the download (or measures 20 seconds idle first and tells you when to start it), then pings your router and the public target twice a second for 30 seconds while the download runs. It shows the idle median, the loaded median, the rise and a **grade** - **A** under 5 ms, **B** under 30, **C** under 60, **D** under 200, **F** 200 ms or more (or most pings lost) - and says whether the rise starts **at your router** (Wi-Fi / home network) or only **beyond it** (the internet line). It reads the adapter's receive counter meanwhile: under 500 KB/s on average means "No download was running, so this can't tell", and no grade. No speed-test server, and Hallow Net never downloads anything itself. Each result goes on the Timeline; the session's earlier checks are listed under the result.
 
 **What's new in 1.3:** **Per-app history** (History > Per app, opt-in): with the helper on and "Keep a per-app history" switched on, the busiest 5 apps of every minute (bytes down / up) are kept for 24 hours - a chart of the day's top apps and a list with each app's totals and busiest minute; **off by default** because it stores app names, never sent anywhere or shown to other Hallow apps, **Delete history** asks first (undo until Hallow Net closes). **UDP game servers without the helper**: when a running game opens a new UDP port after it started (its match socket), the TCP connection that opened with it is pinged as the likely match server - labelled as a guess; if none opened, Hallow Net says the game is in a match and that the address can't be seen without the helper. Read-only - the same connection tables as the Apps page, nothing touches the game. **Performance Log Users**: Settings notes when your account is in that group (it may trace without the admin prompt) - detection only, the helper still asks through Windows.
@@ -102,6 +104,33 @@ you switch it on and say yes at Windows' prompt.
    no grade. If something was already downloading during a measured idle part, the result says the real rise is probably bigger.
    Results go on the Timeline ("Check under load: grade C, +47 ms (the internet line)"); the session's last 10 are listed on the page.
    Not while the 20-second check runs (and the other way round).
+14. **Upload bufferbloat** (1.5, Diagnose > Under load > *Check upload*) - the same check while **your own** upload runs (a cloud backup,
+   a video upload, a big folder syncing); Hallow Net never uploads anything itself. It reads the public-facing adapter's **send** counter
+   (`OutOctets`) instead of the receive counter; under **100 KB/s** sent on average (upload lines are slower than download lines) =
+   "No upload was running, so this can't tell". A reused idle window must be quiet **both ways** (under 200 KB/s received and under
+   50 KB/s sent every second). Same grades, same at home / internet line split, its own advice (limit uploads a bit below the line's
+   upload speed). The download and upload grades are shown **side by side** at the top of the section (with when they ran); the newest
+   finished check of the two is shown in full below them; the session's earlier checks say "Download:" / "Upload:". On the Timeline as
+   "Check under load (upload): grade D, +87 ms (the internet line)".
+15. **Checks under load kept across restarts** (1.5) - every finished check (graded, or "nothing was running") is a line in
+   `%LOCALAPPDATA%\HallowNet\load.csv` (time, download / upload, grade, rise, the router's rise, where, average speed, no-load, most-lost;
+   **the last 500 checks**, no addresses or names). Diagnose > Under load > **Over the weeks**: the last 8 weeks with checks (weeks start
+   on Monday), per week the **typical** grade (the middle check, its rise) and the worst, for downloads and uploads.
+16. **IPv6 public target when IPv4 is CGNAT-only** (1.5) - Windows' routing table is asked (no packet) where `1.1.1.1` **and**
+   `2606:4700:4700::1111` would go (`GetBestInterface` / `GetBestInterfaceEx`). When the active adapter has native IPv6 (a global 2000::/3
+   address, not Teredo / 6to4, and an IPv6 gateway) but no IPv4 of its own to the internet - no IPv4 route, no IPv4 gateway or address,
+   only a self-assigned 169.254.x.x, or only a **carrier-grade NAT** address (100.64.0.0/10, or DS-Lite's 192.0.0.0/29) - the public
+   target becomes **2606:4700:4700::1111** (Cloudflare's IPv6 address). An IPv6-only network is also found as the active adapter now
+   (1.4 only looked at the IPv4 route and called it offline). Only while the target is the default 1.1.1.1 and Settings > Ping targets >
+   *Use 2606:4700:4700::1111 (IPv6) when this network only has IPv6* is on (the default); an address you type is never changed. The Ping
+   page and Settings say why; the switch both ways goes on the Timeline. Your router is still pinged over IPv4 only (when it has an IPv4
+   address).
+17. **Toast actions** (1.5) - the after-game summary ("While you played VALORANT: 3 ping spikes...") is a Windows toast with two buttons:
+   **Open Timeline** and **Run the check** (the 20-second check, then Diagnose; not started while a game or another check runs). The
+   buttons are the toast's own (`<actions>`, foreground activation into the running Hallow Net); other toasts stay as they were (a click
+   opens the Timeline). When Windows toasts aren't available (no Start menu shortcut with Hallow Net's ID, or Hub's icon is used), the
+   summary falls back to the tray balloon / Hub's `notify`, **which can't carry buttons** - clicking it opens the Timeline, where Diagnose
+   is one tab away. (Hallow Net's own small notice is click-through on purpose, so it never gets buttons either.)
 
 ## How it measures
 
@@ -111,7 +140,7 @@ The family rule is that Hallow apps run **without admin**. What Windows gives a 
 |---|---|---|---|
 | Adapter byte counters | `GetIfTable2` (`MIB_IF_ROW2` - 64-bit `InOctets` / `OutOctets`) | no | speeds per adapter, every second |
 | Adapter names, kinds, gateways, DNS, link speed | `NetworkInterface` (GetAdaptersAddresses) | no | Overview, ping targets |
-| Which adapter faces the internet | `GetBestInterface(<public target>)` - a routing-table lookup, no packet | no | the "active" graph |
+| Which adapter faces the internet | `GetBestInterface(<public target>)` - a routing-table lookup, no packet; 1.5: `GetBestInterfaceEx` for IPv6 | no | the "active" graph, the IPv6 public target |
 | Who has connections | `GetExtendedTcpTable` / `GetExtendedUdpTable` (`*_OWNER_PID`) | no | Apps; TCP gives remote addresses, **UDP only the local port** |
 | TCP bytes per connection | `GetPerTcpConnectionEStats` | **reading no, enabling yes** (`SetPerTcpConnectionEStats` needs admin) | read-only, only if something else already switched collection on |
 | Bytes per app, all protocols, UDP remote ends | ETW `Microsoft-Windows-Kernel-Network` real-time session | **yes** (or Performance Log Users) | the optional helper |
@@ -182,11 +211,12 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   is numbers per minute only - **no addresses, no names**. The Timeline has the words you see (it may name an app or game). The
   per-game history (`games.csv`) has game names and ping numbers, never an address; switch it off in Settings > Privacy. The per-app
   history (`apps.csv`, 1.3) is **off unless you switch it on**; it has app names and byte counts per minute (24 hours), never an address,
-  and History > Per app can delete it.
+  and History > Per app can delete it. The checks under load (`load.csv`, 1.5) are grades, rises and speeds - the last 500, no addresses
+  or names.
 - Hallow Net never changes a network setting by itself. The one exception is an upload limit **you** add (a Windows QoS policy, through
   Windows' permission prompt, gone after a restart or when you remove it).
 - **Packets Hallow Net sends itself:** ICMP echoes to your router, your DNS server, the public target (1.1.1.1 unless you change it or
-  switch it off) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
+  switch it off - 1.5: 2606:4700:4700::1111 on a network with only IPv6) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
   you click "Look up names"**; the daily update check on GitHub (asks before installing). Nothing else - no telemetry, no speed test server.
 - The Wi-Fi network name is never saved and only shown when you tick "Show the Wi-Fi network's name" (off by default). Hallow Net never
   turns on location access to get Wi-Fi details.
@@ -237,7 +267,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   - `src\Setup.cs` - `Apps`: `new HallowApp { Name = "Net", Icon = "gauge-high", Desc = "What your connection is really doing: speeds per adapter, apps online, ping / jitter / loss to the game's server, and a one-click Wi-Fi vs internet vs game check - no admin" }`;
     repo `Dom428/hallow-net`; start with Windows = `"<exe>" --tray`.
   - `src\icons\net.png` for the catalogue. `Uninstall.cs`: besides `%APPDATA%\HallowNet`, remove **`%LOCALAPPDATA%\HallowNet`**
-    (history.csv, timeline.csv, games.csv, apps.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
+    (history.csv, timeline.csv, games.csv, apps.csv, load.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
     package's `Uninstall.ps1` does both). Setup must **never** start the helper or pre-approve it.
 - **Hallow Remote** - a small "Net" panel from `status` (ping, loss, down / up, verdict) and a "Run the check" button (`diagnose`; poll
   `status` until `diagnosing` is false, then show `verdict`). No addresses, Wi-Fi names or app names are available over the pipe, on
@@ -250,8 +280,8 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 331 checks, ~60 s
-HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note; 1.4: Diagnose with a finished check under load (`diagnose-load-line`, `-home`, `-none`, `-lost`, `-line-narrow`) and one in progress (`diagnose-load-running`)
+tests\NetTests.exe   # 408 checks, ~60 s
+HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note; 1.4: Diagnose with a finished check under load (`diagnose-load-line`, `-home`, `-none`, `-lost`, `-line-narrow`) and one in progress (`diagnose-load-running`); 1.5: upload checks (`diagnose-load-up-line`, `-narrow`, `-window`, `diagnose-load-up-home`, `diagnose-load-up-none`, `diagnose-load-up-running`), nothing checked yet (`diagnose-load-empty`), every load snapshot with the download / upload grades and the made-up weeks, and an IPv6-only network (`ping-v6`, `settings-v6`, `settings-v6-narrow`)
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
 ```
@@ -281,6 +311,13 @@ Log Users check on made-up group lists (and that it never changes how the helper
 runs, at home vs the internet line (and the 50% rule), lost pings under load and most pings lost, every ping timing out, no download,
 an unreadable counter, the public target off, reused idle readings (only the loaded part pinged), the quiet-window search, the engine
 reusing the quiet seconds before a download / measuring idle when there are none / logging to the Timeline, and the Diagnose page.
+1.5 adds: the upload check on scripted pings and a fake send counter (only the send counter read, the 100 KB/s threshold, at home / the
+line, an upload already running, the both-ways quiet window, the engine keeping the upload grade beside the download one), load.csv
+(what's kept, line round trip, broken lines, the 500 cap on add and on load, the data folder), the weeks (Monday starts, the typical /
+worst check, downloads apart from uploads), the IPv6 decision on made-up addresses (CGNAT / DS-Lite ranges, native global IPv6, no IPv4
+route / gateway / usable address, dual stack kept on IPv4, your own address never changed, the switch on / off and in old settings
+files) and the engine on a made-up IPv6-only routing table, toast XML with the two buttons (escaping, routing a click), only the
+after-game summary getting them, and the new screens in light and dark.
 
 ## Honest limits
 
@@ -290,8 +327,13 @@ reusing the quiet seconds before a download / measuring idle when there are none
   Not yet seen on a real game (development never touches games): tested on made-up tables only.
 - Per-app history needs the helper (bytes per app come only from it); it keeps only the busiest 5 apps per minute.
 - The check under load is only as big as your download: a download that doesn't fill the line shows less bufferbloat than there
-  is, and the receive counter is the whole adapter's, not one app's. Uploads aren't checked (Hallow Net never sends a load itself).
-  Tested on scripted pings only - not yet run during a real download.
+  is, and the receive (1.5: send) counter is the whole adapter's, not one app's. Hallow Net never sends a load itself, so uploads are
+  only checked while your own upload runs. Tested on scripted pings only - not yet run during a real download or upload.
+- The IPv6 public target is chosen from the adapter's own addresses and Windows' routing table. A PC behind a home router whose *WAN*
+  side is carrier-grade NAT still has a normal 192.168.x.x address, so Hallow Net can't see that CGNAT and keeps 1.1.1.1 (type the IPv6
+  address in Settings if you prefer it). Only tested on made-up adapters - not yet on a real IPv6-only network.
+- Toast buttons work while Hallow Net runs (they come back to its process); a summary clicked in the Action Center after Hallow Net
+  closed does nothing. Not yet clicked on a real toast during development (the tests check the toast XML and the click routing).
 - ICMP isn't game traffic: some servers ignore ping, and some networks treat ICMP differently from UDP. Diagnose measures the path, not
   the game's own protocol.
 - Wi-Fi details need Windows' location permission for desktop apps on Windows 11 24H2+; without it Hallow Net shows only "Wi-Fi" + the

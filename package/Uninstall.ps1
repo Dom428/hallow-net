@@ -12,9 +12,9 @@ Start-Sleep -Milliseconds 600
 foreach ($dir in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) { Remove-Item (Join-Path $dir 'Hallow Net.lnk') -ErrorAction SilentlyContinue }
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'HallowNet' -ErrorAction SilentlyContinue
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HallowNet' -Recurse -ErrorAction SilentlyContinue
-# history and timeline: file by file, then the folder if it's empty
+# history, timeline, per-game / per-app history and (1.5) the checks under load: file by file, then the folder if it's empty
 $h = Join-Path $env:LOCALAPPDATA 'HallowNet'
-foreach ($n in 'history.csv', 'history.csv.tmp', 'timeline.csv', 'timeline.csv.tmp') { Remove-Item (Join-Path $h $n) -Force -ErrorAction SilentlyContinue }
+foreach ($n in 'history.csv', 'history.csv.tmp', 'timeline.csv', 'timeline.csv.tmp', 'games.csv', 'games.csv.tmp', 'apps.csv', 'apps.csv.tmp', 'load.csv', 'load.csv.tmp') { Remove-Item (Join-Path $h $n) -Force -ErrorAction SilentlyContinue }
 if ((Test-Path $h) -and -not (Get-ChildItem $h -Force)) { Remove-Item $h -Force -ErrorAction SilentlyContinue }
 if ($keep -eq 'No') { Remove-Item (Join-Path $env:APPDATA 'HallowNet') -Recurse -Force -ErrorAction SilentlyContinue }
 # the folder holds this script, so remove it a moment after we exit

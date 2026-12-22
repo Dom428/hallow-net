@@ -161,7 +161,7 @@ namespace HallowNet
                 var track = new Border { Width = 90, Height = 4, CornerRadius = new CornerRadius(2), Background = Ui.Res("PanelHi"), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
                 track.Child = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(3, 0.9 * ld.Progress) };
                 DockPanel.SetDock(track, Dock.Left); statusLeft.Children.Add(track);
-                statusLeft.Children.Add(StatusText("Checking under load - " + ld.Progress + "%"));
+                statusLeft.Children.Add(StatusText((ld.Upload ? "Checking upload under load - " : "Checking under load - ") + ld.Progress + "%"));
             }
             else
             {
@@ -552,6 +552,7 @@ namespace HallowNet
                     "A game is running, but no server could be found: " + (E.Helper.State == HelperStates.On ? "it has no connection to a public address right now." : MatchWords() + "Windows' UDP table doesn't show remote addresses, and the game has no TCP connection to the internet that could be its server. Switch on per-app bandwidth (the helper sees UDP), or pick an address in Apps > the game > Ping this.");
                 var wn = Note(why, "gamepad", false); wn.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(wn);
             }
+            if (E.PublicIsAutoV6) { var v6 = Note("The public target is " + PublicPick.V6 + " (IPv6) instead of 1.1.1.1: " + E.V6Choice.Why.Substring(0, 1).ToLowerInvariant() + E.V6Choice.Why.Substring(1) + ". Switch this off in Settings > Ping targets.", "globe", false); v6.Margin = new Thickness(0, 0, 0, 12); sp.Children.Add(v6); }
             foreach (var s in list) sp.Children.Add(PingCard(s, 300));
             if (list.Count == 0) sp.Children.Add(Ui.Small("Nothing to ping - no connection."));
         }
@@ -631,54 +632,140 @@ namespace HallowNet
         }
 
         // 1.4: check under load (bufferbloat) - the user's own download, never one Hallow Net starts
+        // 1.5: and the user's own upload (the send counter), its grade beside the download's, and the grade over the weeks (load.csv)
         void LoadSection(StackPanel sp)
         {
             var card = new StackPanel();
             card.Children.Add(Ui.Label("UNDER LOAD (BUFFERBLOAT)"));
-            card.Children.Add(new TextBlock { Text = "Does ping rise when something downloads?", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap });
-            var how = Ui.Small("Start a big download yourself - a Steam update or a game install - then click Check under load. Hallow Net uses the last quiet 20 seconds from before it (or measures 20 seconds first: keep the download paused until it says go), then pings your router and the public target for 30 seconds while it runs. No speed-test server, and Hallow Net never downloads anything itself.");
+            card.Children.Add(new TextBlock { Text = "Does ping rise when something downloads or uploads?", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap });
+            var how = Ui.Small("Start a big download yourself - a Steam update or a game install - and click Check download, or a big upload - a cloud backup or a video upload - and click Check upload. Hallow Net uses the last quiet 20 seconds from before it (or measures 20 seconds first: keep it paused until it says go), then pings your router and the public target for 30 seconds while it runs. No speed-test server, and Hallow Net never downloads or uploads anything itself.");
             how.MaxWidth = 780; how.HorizontalAlignment = HorizontalAlignment.Left; how.Margin = new Thickness(0, 0, 0, 12); card.Children.Add(how);
             var ld = E.Load; var running = E.LoadChecking;
+            bool upRunning = running && ld != null && ld.Upload, downRunning = running && !upRunning;
+            // the two grades side by side: download | upload
+            var grades = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            grades.Children.Add(GradeTile("DOWNLOAD", E.LastLoad, downRunning));
+            grades.Children.Add(GradeTile("UPLOAD", E.LastUpload, upRunning));
+            card.Children.Add(grades);
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-            var b = new Button { Content = running ? "Checking..." : "Check under load", Style = Ui.St("Btn"), Padding = new Thickness(14, 7, 14, 7), IsEnabled = !running && !E.Diagnosing };
+            var b = new Button { Content = downRunning ? "Checking..." : "Check download", Style = Ui.St("Btn"), Padding = new Thickness(14, 7, 14, 7), IsEnabled = !running && !E.Diagnosing, ToolTip = "While your own download runs (a Steam update, a game install)" };
             b.Click += (s, e) => { E.StartLoadCheck(); Refresh(); };
             row.Children.Add(b);
+            var bu = new Button { Content = upRunning ? "Checking..." : "Check upload", Style = Ui.St("Btn"), Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(8, 0, 0, 0), IsEnabled = !running && !E.Diagnosing, ToolTip = "While your own upload runs (a cloud backup, a video upload)" };
+            bu.Click += (s, e) => { E.StartUploadCheck(); Refresh(); };
+            row.Children.Add(bu);
             if (running && ld != null)
             {
                 var prog = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
                 var track = new Border { Width = 260, Height = 6, CornerRadius = new CornerRadius(3), Background = Ui.Res("PanelHi"), HorizontalAlignment = HorizontalAlignment.Left };
                 track.Child = new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = Accent.FillBrush, HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(4, 2.6 * ld.Progress) };
                 prog.Children.Add(track);
-                var st = Ui.Small(ld.Step + " - " + ld.Progress + "%"); st.Margin = new Thickness(0, 5, 0, 0); prog.Children.Add(st);
+                var st = Ui.Small(ld.Step + " - " + ld.Progress + "%"); st.Margin = new Thickness(0, 5, 0, 0); st.MaxWidth = 420; prog.Children.Add(st);
                 row.Children.Add(prog);
             }
-            else row.Children.Add(new TextBlock { Text = "about 30 seconds (50 if it has to measure idle first)", Foreground = Ui.Res("Muted"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) });
+            else row.Children.Add(new TextBlock { Text = "about 30 seconds (50 if it has to measure idle first)", Foreground = Ui.Res("Muted"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0), TextWrapping = TextWrapping.Wrap, MaxWidth = 300 });
             card.Children.Add(row);
-            var r = E.LastLoad;
+            // the result: the latest finished check of the two
+            var r = LatestLoad();
             if (r != null && !running) card.Children.Add(LoadResultView(r));
-            var earlier = E.LoadList(); if (earlier.Count > 0 && earlier[earlier.Count - 1] == r) earlier.RemoveAt(earlier.Count - 1);
+            var earlier = E.LoadList(); if (r != null && earlier.Count > 0 && earlier[earlier.Count - 1] == r) earlier.RemoveAt(earlier.Count - 1);
             if (earlier.Count > 0)
             {
                 var past = new StackPanel { Margin = new Thickness(0, 16, 0, 0) };
                 past.Children.Add(Ui.Label("EARLIER CHECKS UNDER LOAD"));
                 earlier.Reverse();
-                foreach (var x in earlier) past.Children.Add(Bullet("chevron-right", (x.When.Year > 2000 ? x.When.ToString("HH:mm", Inv) + "   " : "") + LoadClassifier.Short(x), Ui.Res("Muted")));
+                foreach (var x in earlier) past.Children.Add(Bullet("chevron-right", (x.When.Year > 2000 ? x.When.ToString("HH:mm", Inv) + "   " : "") + (x.Upload ? "Upload: " : "Download: ") + LoadClassifier.Short(x), Ui.Res("Muted")));
                 card.Children.Add(past);
             }
+            card.Children.Add(LoadWeeksView());
             var cardEl = Ui.Card(card); cardEl.Margin = new Thickness(0, 18, 0, 0);
             sp.Children.Add(cardEl);
+        }
+        // the latest finished check (download or upload); ties go to the one that just ran
+        LoadResult LatestLoad()
+        {
+            LoadResult d = E.LastLoad, u = E.LastUpload;
+            if (d == null) return u; if (u == null) return d;
+            if (u.When != d.When) return u.When > d.When ? u : d;
+            var ld = E.Load; return ld != null && ld.Result == u ? u : d;
+        }
+        static Brush GradeColor(string g) { return g == "A" || g == "B" ? Good : g == "C" || g == "D" ? Warn : g == "F" ? Bad : Ui.Res("Muted"); }
+        static Border GradeBadge(string grade, double size)
+        {
+            Brush col = GradeColor(grade); var sc = col as SolidColorBrush;
+            var badge = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 4), VerticalAlignment = VerticalAlignment.Center,
+                Background = sc == null ? Ui.Res("PanelHi") : new SolidColorBrush(Color.FromArgb(40, sc.Color.R, sc.Color.G, sc.Color.B)) };
+            if (grade != null) badge.Child = new TextBlock { Text = grade, FontSize = size / 2, FontWeight = FontWeights.Bold, Foreground = col, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            else { var ic = Icons.Make("circle-question", size / 2, col); ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Center; badge.Child = ic; }
+            return badge;
+        }
+        // 1.5: "DOWNLOAD  [C]  +47 ms (the internet line) · 21:40" - one per direction, side by side
+        FrameworkElement GradeTile(string label, LoadResult r, bool running)
+        {
+            var t = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 16, 10), Margin = new Thickness(0, 0, 10, 8), MinWidth = 250 };
+            var d = new DockPanel();
+            var badge = GradeBadge(r == null ? null : r.Grade, 34); badge.Margin = new Thickness(0, 0, 12, 0);
+            if (r == null) badge.Child = new TextBlock { Text = "-", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Ui.Res("Muted"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(badge, Dock.Left); d.Children.Add(badge);
+            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var lb = Ui.Label(label); lb.Margin = new Thickness(0, 0, 0, 2); txt.Children.Add(lb);
+            string line = running ? "Checking now..." : r == null ? "Not checked yet" : r.Grade == null ? (r.NoLoad ? (r.Upload ? "No upload was running" : "No download was running") : "No grade") : (r.MostLost ? "Most pings lost" : "+" + Classifier.Ms(r.RiseMs)) + (r.Where == LoadWhere.Home ? " (at home)" : r.Where == LoadWhere.Line ? " (the internet line)" : "");
+            txt.Children.Add(new TextBlock { Text = line, FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            if (r != null && !running && r.When.Year > 2000) txt.Children.Add(new TextBlock { Text = (r.When.Date == Now().Date ? "today " : r.When.ToString("d MMM ", Inv)) + r.When.ToString("HH:mm", Inv), FontSize = 11, Foreground = Ui.Res("Muted") });
+            d.Children.Add(txt); t.Child = d;
+            return t;
+        }
+        // 1.5: the grade over the weeks - load.csv's checks, the typical check of each week (and its worst), download and upload
+        FrameworkElement LoadWeeksView()
+        {
+            var box = new StackPanel { Margin = new Thickness(0, 18, 0, 0) };
+            box.Children.Add(Ui.Label("OVER THE WEEKS"));
+            var weeks = E.LoadBook.Weeks(8);
+            if (weeks.Count == 0)
+            {
+                box.Children.Add(Ui.Small("Every check is kept (the last 500), so the grade can be followed over the weeks - nothing yet."));
+                return box;
+            }
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Action<int, int, UIElement> put = (rw, col, el) => { Grid.SetRow(el, rw); Grid.SetColumn(el, col); g.Children.Add(el); };
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Func<string, TextBlock> head = s => { var h = Ui.Label(s); h.Margin = new Thickness(0, 0, 0, 6); return h; };
+            put(0, 0, head("WEEK OF")); put(0, 1, head("DOWNLOAD")); put(0, 2, head("UPLOAD"));
+            int i = 1;
+            foreach (var w in weeks)
+            {
+                g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var wk = new TextBlock { Text = w.Start == LoadBook.WeekStart(Now()) ? "This week" : w.Start.ToString("d MMM", Inv), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 8, 4) };
+                put(i, 0, wk); put(i, 1, WeekCell(w.Down, false)); put(i, 2, WeekCell(w.Up, true));
+                i++;
+            }
+            box.Children.Add(g);
+            var n = Ui.Small("Typical = the middle check of that week. Kept in %LOCALAPPDATA%\\HallowNet\\load.csv (the last 500 checks) - on this PC only, never sent anywhere.");
+            n.Margin = new Thickness(0, 8, 0, 0); box.Children.Add(n);
+            return box;
+        }
+        FrameworkElement WeekCell(LoadWeekSide s, bool upload)
+        {
+            var d = new DockPanel { Margin = new Thickness(0, 4, 12, 4) };
+            if (s.Checks == 0)
+            {
+                d.Children.Add(new TextBlock { Text = s.NoLoad > 0 ? "no " + (upload ? "upload" : "download") + " was running" : "-", Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center, FontSize = 12 });
+                return d;
+            }
+            var badge = GradeBadge(s.Typical, 24); badge.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(badge, Dock.Left); d.Children.Add(badge);
+            var words = (s.TypicalLost ? "most pings lost" : "+" + Classifier.Ms(s.TypicalRiseMs)) + " typical" + (s.Worst != s.Typical ? " · worst " + s.Worst : "") + " · " + s.Checks + (s.Checks == 1 ? " check" : " checks");
+            d.Children.Add(new TextBlock { Text = words, VerticalAlignment = VerticalAlignment.Center, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            return d;
         }
         FrameworkElement LoadResultView(LoadResult r)
         {
             var box = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
-            box.Children.Add(Ui.Label("RESULT" + (r.When.Year > 2000 ? " · " + r.When.ToString("HH:mm", Inv) : "")));
-            Brush col = r.Grade == "A" || r.Grade == "B" ? Good : r.Grade == "C" || r.Grade == "D" ? Warn : r.Grade == "F" ? Bad : Ui.Res("Muted");
+            box.Children.Add(Ui.Label("RESULT · " + (r.Upload ? "UPLOAD" : "DOWNLOAD") + (r.When.Year > 2000 ? " · " + r.When.ToString("HH:mm", Inv) : "")));
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var sc = col as SolidColorBrush;
-            var badge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
-                Background = sc == null ? Ui.Res("PanelHi") : new SolidColorBrush(Color.FromArgb(40, sc.Color.R, sc.Color.G, sc.Color.B)) };
-            if (r.Grade != null) badge.Child = new TextBlock { Text = r.Grade, FontSize = 20, FontWeight = FontWeights.Bold, Foreground = col, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            else { var ic = Icons.Make("circle-question", 20, col); ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Center; badge.Child = ic; }
+            var badge = GradeBadge(r.Grade, 40); badge.Margin = new Thickness(0, 0, 14, 0);
             DockPanel.SetDock(badge, Dock.Left); head.Children.Add(badge);
             head.Children.Add(new TextBlock { Text = r.Title, FontSize = 18, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
             box.Children.Add(head);
@@ -697,7 +784,7 @@ namespace HallowNet
                 tile("LOADED MEDIAN", r.LoadedPublic.Answers ? Classifier.Ms(r.LoadedPublic.S.P50) : "no answer");
                 tile("RISE", r.MostLost ? "most lost" : "+" + Classifier.Ms(r.RiseMs));
                 tile("GRADE", r.Grade ?? "-");
-                tile("DOWNLOAD", Engine.Speed(r.AvgDownKBps));
+                tile(r.Upload ? "UPLOAD" : "DOWNLOAD", Engine.Speed(r.AvgDownKBps));
                 box.Children.Add(nums);
             }
             var path = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
@@ -1119,6 +1206,11 @@ namespace HallowNet
             saveT.Margin = new Thickness(8, 0, 0, 0);
             var def = Ui.Ghost("Use 1.1.1.1", "A fast public DNS server (the default)", () => { c.S.PublicTarget = "1.1.1.1"; c.S.Save(); E.UpdateTargets(); Keyboard.ClearFocus(); Refresh(); }); def.Margin = new Thickness(8, 0, 0, 0);
             row.Children.Add(box); row.Children.Add(saveT); row.Children.Add(def); pt.Children.Add(row);
+            // 1.5: the IPv6 public target on networks that only have IPv6 (or only carrier-grade NAT IPv4)
+            var v6s = Ui.Switch("Use " + PublicPick.V6 + " (IPv6) when this network only has IPv6", c.S.PublicAutoV6, on => { c.S.PublicAutoV6 = on; c.S.Save(); E.UpdateTargets(); Refresh(); });
+            v6s.Margin = new Thickness(26, 2, 0, 2); v6s.IsEnabled = c.S.PublicOn; pt.Children.Add(v6s);
+            var v6n = Ui.Small(E.PublicIsAutoV6 ? "In use now: " + E.V6Choice.Why.Substring(0, 1).ToLowerInvariant() + E.V6Choice.Why.Substring(1) + "." : "Only while the target is 1.1.1.1 and the network has no IPv4 of its own to the internet (none, or only a shared carrier-grade NAT address). An address you type is never changed.");
+            v6n.Margin = new Thickness(52, 0, 0, 6); pt.Children.Add(v6n);
             pt.Children.Add(Ui.Switch("Ping the game's server while a game runs", c.S.PingGame, on => { c.S.PingGame = on; c.S.Save(); E.UpdateTargets(); }));
             pt.Children.Add(Ui.Small("How the game's server is found: with the helper on, the address the game sends the most UDP traffic to (that's the match). Without it, the game's TCP connections: the one that opened together with the game's match socket (a new UDP port) first, else any - which can be a login or matchmaking server - or an address you pick in Apps > the game > Ping this."));
             if (c.S.CustomTarget != null) { var ct = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) }; ct.Children.Add(new TextBlock { Text = "Your pick: " + c.S.CustomTarget + "  ", VerticalAlignment = VerticalAlignment.Center }); ct.Children.Add(Ui.Ghost("Stop pinging it", "Go back to finding the game's server automatically", () => { c.S.CustomTarget = null; c.S.Save(); E.UpdateTargets(); Refresh(); })); pt.Children.Add(ct); }
@@ -1190,7 +1282,7 @@ namespace HallowNet
             foreach (var line in new[] {
                 "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names; the per-game history adds game names, and the per-app history (if you switch it on) app names.",
                 "Other Hallow apps only see numbers (ping, loss, speeds, whether the helper is on) - never an address, a network name or an app name.",
-                "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn ? c.S.PublicTarget : "off") + ") and the game's server - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
+                "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn && E.PublicIp != null ? E.PublicIp.ToString() : "off") + ") and the game's server - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
                 pv.Children.Add(Bullet("lock", line, Ui.Res("Muted")));
             sp.Children.Add(Ui.Card(pv));
 

@@ -22,6 +22,7 @@ namespace HallowNet
         public static string HistoryFile { get { return Path.Combine(LocalDir, "history.csv"); } }
         public static string GamesFile { get { return Path.Combine(LocalDir, "games.csv"); } }   // 1.2: ping history per game
         public static string AppsFile { get { return Path.Combine(LocalDir, "apps.csv"); } }     // 1.3: per-app history (opt-in)
+        public static string LoadFile { get { return Path.Combine(LocalDir, "load.csv"); } }     // 1.5: checks under load (the last 500)
         // another Hallow app's data folder (its status.json). Test mode: <testdir>\siblings\<folder>
         public static string Sibling(string folder)
         {
@@ -52,6 +53,7 @@ namespace HallowNet
         // ---- ping
         [DataMember] public bool PublicOn = true;               // the public target (off = only router / DNS / game)
         [DataMember] public string PublicTarget = "1.1.1.1";    // an IP address (no names: nothing is looked up)
+        [DataMember] public bool PublicAutoV6 = true;           // 1.5: the default 1.1.1.1 becomes 2606:4700:4700::1111 when the network only has IPv6 (or only CGNAT IPv4)
         [DataMember] public bool PingDns = true;
         [DataMember] public bool PingGame = true;               // the game's server while a game runs (when one can be found)
         [DataMember] public string CustomTarget;                // "Ping this" from an app's detail (an IP) - replaces the automatic game target
@@ -75,7 +77,7 @@ namespace HallowNet
         [DataMember] public string LastCrashShown;
         [DataMember] public bool TrayHintShown;
 
-        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; KeepGameHistory = true; KeepAppHistory = false; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
+        [OnDeserializing] void Defaults(StreamingContext c) { PublicOn = true; PublicTarget = "1.1.1.1"; PublicAutoV6 = true; PingDns = true; PingGame = true; Alerts = AlertModes.All; SpikeMs = 80; BigDownloadKBps = 2048; Helper = HelperModes.Off; KeepGameHistory = true; KeepAppHistory = false; UseHallowIcon = true; UseHallowAccent = true; Look = HallowNet.Look.Follow; }
 
         public void Fix()
         {
