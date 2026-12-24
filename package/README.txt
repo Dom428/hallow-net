@@ -1,9 +1,22 @@
-HALLOW NET 1.5 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.6 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.6
+- Outage log for your internet provider (History > Outages): every time the internet stopped answering - when, how long, and whether
+  your router still answered (then it's the modem or the provider's line) or not (then it's at home). Heavy packet loss is listed
+  apart. 7, 30 or 90 days, with the time of day it happens most.
+- Copy report, Save as text or Save as CSV: dates with time zone, lengths, how it was measured and how much was watched. No
+  addresses, network names, apps or games in it.
+- With a VPN connected, silence is listed apart as "Behind the VPN" (your line or the VPN's server - can't tell which) or "VPN
+  trouble" (its server still answered). These are not in the totals and not held against your provider.
+- The PC sleeping, the cable out or Wi-Fi off, a VPN connecting or dropping, or Hallow Net not running never
+  count as an outage - shown as not watched.
+- No new notifications. Switch it off in Settings > Privacy.
+- Switches, tabs and option buttons work for screen readers and other accessibility tools.
 
 WHAT'S NEW IN 1.5
 - Upload bufferbloat (Diagnose > Under load > Check upload): the same check while your own upload runs - a cloud backup or a video
@@ -70,7 +83,9 @@ Net closes. Without it you still see which apps are online, all speeds per adapt
 
 PRIVACY
 - Everything stays on this PC. History is numbers per minute (%LOCALAPPDATA%\HallowNet) - no addresses, no names.
-- The only packets Hallow Net sends are pings (router, DNS, the public target, the game's server), a name lookup when you click
+- The only packets Hallow Net sends are pings (router, DNS, the public target, the game's server; while the public target is
+  silent, and once after connecting, also 1.1.1.1 or 2606:4700:4700::1111 to be sure - behind a VPN the VPN's own server
+  instead), a name lookup when you click
   "Look up names", and the daily update check on GitHub.
 - Other Hallow apps only see numbers - never an address, a Wi-Fi name or an app name.
 - Hallow Net never changes a network setting, firewall rule or adapter, and never turns on location access - except an upload

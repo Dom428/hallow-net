@@ -73,8 +73,12 @@ namespace HallowNet
         }
         static double Wobble(double v, DateTime now) { if (v <= 0) return v; var t = now.Ticks / 1e7; return Math.Max(40, 420 + 260 * Math.Sin(t / 7.0) + 140 * Math.Sin(t / 2.3)); }
         public bool NoV4Route, NoV6Route = true;  // 1.5: the made-up routing table - by default IPv4 only (like FakeNet's adapters)
+        public readonly List<HostRoute> Routes = new List<HostRoute>(); public IPAddress Peer;   // 1.6: a made-up VPN server and the host route to it
+        public List<HostRoute> HostRoutes() { return Routes.ToList(); }
+        public IPAddress VpnPeer() { return Peer; }
         public int PublicIndex(IPAddress target)
         {
+            var host = Routes.FirstOrDefault(r => r.Dest.Equals(target)); if (host != null) return host.Index;
             bool v6 = target != null && target.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
             if (v6 ? NoV6Route : NoV4Route) return -1;
             var a = PublicId != null ? Get(PublicId) : List.FirstOrDefault(x => x.Info.Up); return a == null ? -1 : a.Info.Index;

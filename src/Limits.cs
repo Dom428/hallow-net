@@ -156,7 +156,7 @@ namespace HallowNet
             foreach (var k in QosLimits.Choices)
             {
                 var kb = k;
-                var b = new ToggleButton { Content = Engine.Speed(k), Style = Ui.St("Pill"), IsChecked = k == pick, Margin = new Thickness(0, 0, 4, 4) };
+                var b = new SwitchToggle { Content = Engine.Speed(k), Style = Ui.St("Pill"), IsChecked = k == pick, Margin = new Thickness(0, 0, 4, 4) };
                 b.Click += (s, e) => { pick = kb; foreach (var o in pills.Children.OfType<ToggleButton>()) o.IsChecked = o == b; show(); };
                 pills.Children.Add(b);
             }

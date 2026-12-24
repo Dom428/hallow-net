@@ -9,6 +9,8 @@ theme.json light / dark and the Hallow accent, talks to the other Hallow apps ov
 Runs as you - **no admin, no driver, no service**. The optional per-app helper is the only part that ever runs elevated, and only when
 you switch it on and say yes at Windows' prompt.
 
+**What's new in 1.6:** **An outage log you can show your internet provider** (History > Outages, More > Outage log): every time the internet stopped answering - when, for how long, and whether your router still answered (then the break was past it: the modem or the provider's line) or was silent too (at home). Short **bad spells** (heavy packet loss) are listed apart from full outages. The last 7, 30 or 90 days with the number, total time down, the longest, the share of the **watched** time online, a strip of days and the time of day outages start. **Copy report / Save as text / Save as CSV** make the report for the provider, with local times and their UTC offset, how it was measured and how much was watched - no addresses, network names, apps or games in it. The PC sleeping, the cable out or Wi-Fi off, a VPN connecting or dropping, one silent address while another answers, or Hallow Net not running are never counted as an outage; that time is shown as not watched. **With a VPN connected**, silence is recorded too but listed apart as "Behind the VPN" (your line or the VPN's server - can't tell which), or as "VPN trouble" when the VPN's server itself still answered; neither is in the totals or held against your provider. No new notifications, no new servers. Switches, tabs and option buttons work for screen readers and other accessibility tools.
+
 **What's new in 1.5:** **Upload bufferbloat** (Diagnose > Under load > **Check upload**): the same check while *your own* upload runs - a cloud backup, a video upload - reading the adapter's send counter instead of the receive counter (under 100 KB/s sent on average = "No upload was running, so this can't tell"); its grade sits **beside the download grade** at the top of the section, and the newest of the two is shown in full. **Results kept across restarts**: every check under load goes into `load.csv` (the last 500, on this PC only), and the section shows **the grade over the weeks** - the typical check of each week and its worst, downloads and uploads side by side. **IPv6 public target when IPv4 is CGNAT-only**: when the network has no IPv4 of its own to the internet (no IPv4 route, no usable IPv4 address, or only a shared carrier-grade NAT address in 100.64.0.0/10), the default 1.1.1.1 becomes `2606:4700:4700::1111` - said on the Ping page and in Settings, switchable (Settings > Ping targets), and never for an address you typed. **Toast actions**: the after-game summary toast has **Open Timeline** and **Run the check** buttons (a Windows toast's own buttons; the tray balloon fallback can't carry buttons - clicking it opens the Timeline).
 
 **What's new in 1.4:** **Check under load** (Diagnose > Under load): does your ping rise when something downloads (bufferbloat)? Start a big download yourself - a Steam update, a game install - and click **Check under load**. Hallow Net takes the last quiet 20 seconds of its always-on pings from before the download (or measures 20 seconds idle first and tells you when to start it), then pings your router and the public target twice a second for 30 seconds while the download runs. It shows the idle median, the loaded median, the rise and a **grade** - **A** under 5 ms, **B** under 30, **C** under 60, **D** under 200, **F** 200 ms or more (or most pings lost) - and says whether the rise starts **at your router** (Wi-Fi / home network) or only **beyond it** (the internet line). It reads the adapter's receive counter meanwhile: under 500 KB/s on average means "No download was running, so this can't tell", and no grade. No speed-test server, and Hallow Net never downloads anything itself. Each result goes on the Timeline; the session's earlier checks are listed under the result.
@@ -205,6 +207,35 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   elevation. Hallow Net still goes through UAC (it doesn't rely on group membership); 1.3 only *says* so in Settings when it sees the
   group in your token. See ROADMAP.
 
+## How the outage log decides (1.6)
+
+- It reads the pings that are sent anyway, once a second: the public target, your router, and your DNS server / the game's server when
+  those are on the internet. **An outage** = 10 seconds or more in which nothing on the internet answered; it starts at the first silent
+  second and ends when answers come for 3 seconds in a row. **A bad spell** = 10% or more of the pings (at least 6) lost within a minute.
+- **One address silent proves nothing** while another answers. When the public target is silent, the app's other built-in address (1.1.1.1
+  or 2606:4700:4700::1111, whichever isn't the target and can be reached on this network) is pinged too - every 2 to 5 seconds, only while the silence lasts,
+  and once after connecting to know that it answers. With only one address to ask (an IPv4-only network and the default target), silence
+  while more than 100 KB/s still arrive is "couldn't tell".
+- **At home or past the router:** the router answered at least half of its pings during the outage = past the router; else at home. A router
+  that never answers pings = not known.
+- **Not watched, never an outage:** Hallow Net not running, the PC asleep (a hole of more than 8 seconds), the first 30 seconds after
+  starting / waking / reconnecting, no adapter with a route to the internet, and silence while a VPN is connecting or dropping. After a
+  VPN or network change the internet has to answer once (10 seconds later or more) before silence counts again - a VPN's kill switch
+  looks exactly like a dead line.
+- **Behind a VPN:** once the internet has answered through a connected VPN (10 seconds or more after it connected), 10 seconds of silence are a
+  row of their own: *Behind the VPN* - your line or the VPN's server, can't tell which. Router silent too = at home, counted as always.
+  *Behind the VPN* and *VPN trouble* are in no total, not in "past the router" and not in the online share. When the VPN drops, reconnects
+  or switches, or the PC sleeps, the row ends there ("at least"); if that happens within 15 seconds of the first silent second, the change
+  itself was the reason and there is no row.
+- **VPN trouble:** Windows keeps a route to the VPN's own server outside the tunnel. When Windows' connection list names that server **and**
+  the routing table has exactly one host route to it through the physical adapter and its gateway (Hallow VPN's compatible tunnel, IKEv2;
+  not the fast tunnel), Hallow Net pings that one address while the VPN is silent, and once after connecting to know that it answers. It answering at least
+  4 times out of 5 = the line worked. Never answered (some servers and kill switches block it) = it says nothing. Nothing else is
+  ever sent around the tunnel; routes, the VPN and its firewall rules are only read or left alone.
+- An outage that's still going when the app closes or the PC sleeps goes on as the same one when it's still silent within 30 minutes; the hole
+  isn't counted ("at least"). `outages.csv` is written when an outage starts, every minute of it, when it ends and every 5 minutes
+  (whole file, swapped in); 120 days, at most 5000 outages and 2000 bad spells.
+
 ## Privacy
 
 - Everything Hallow Net measures stays on this PC. History and Timeline are in `%LOCALAPPDATA%\HallowNet` (local, never roams); history
@@ -212,11 +243,12 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   per-game history (`games.csv`) has game names and ping numbers, never an address; switch it off in Settings > Privacy. The per-app
   history (`apps.csv`, 1.3) is **off unless you switch it on**; it has app names and byte counts per minute (24 hours), never an address,
   and History > Per app can delete it. The checks under load (`load.csv`, 1.5) are grades, rises and speeds - the last 500, no addresses
-  or names.
+  or names. The outage log (`outages.csv`, 1.6) is times, lengths, home / line and watched seconds per hour - no addresses or names;
+  switch it off in Settings > Privacy, clear it on its page.
 - Hallow Net never changes a network setting by itself. The one exception is an upload limit **you** add (a Windows QoS policy, through
   Windows' permission prompt, gone after a restart or when you remove it).
 - **Packets Hallow Net sends itself:** ICMP echoes to your router, your DNS server, the public target (1.1.1.1 unless you change it or
-  switch it off - 1.5: 2606:4700:4700::1111 on a network with only IPv6) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
+  switch it off - 1.5: 2606:4700:4700::1111 on a network with only IPv6; 1.6: the other of the two as well while the target is silent, and once after connecting; behind a VPN instead the VPN's own server, when it's certain which that is) and the game's server; TTL-limited echoes toward the public target during Diagnose; a reverse-DNS lookup **only when
   you click "Look up names"**; the daily update check on GitHub (asks before installing). Nothing else - no telemetry, no speed test server.
 - The Wi-Fi network name is never saved and only shown when you tick "Show the Wi-Fi network's name" (off by default). Hallow Net never
   turns on location access to get Wi-Fi details.
@@ -237,14 +269,14 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   |---|---|
   | `ping` | `ok {"app":"Net","version":"1.0","look":"dark"}` |
   | `status` | `ok <the same JSON as status.json>` |
-  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings\|games\|report\|app-history]` | `ok` (1.2: `games` = History > Per game, `report` = the connection report; 1.3: `app-history` = History > Per app) |
+  | `open [overview\|apps\|ping\|diagnose\|timeline\|history\|settings\|games\|report\|app-history\|outages]` | `ok` (1.2: `games` = History > Per game, `report` = the connection report; 1.3: `app-history` = History > Per app; 1.6: `outages` = History > Outages) |
   | `diagnose` | `ok {"started":true,"running":true,"seconds":20}` (`started` false if one is already running; the result shows in the window, status.json's `verdict` gets the word) |
   | `menu` / `invoke <id>` | Hub's tray menu: `open`, `diagnose`, `ping`, `settings` |
   | `quit` | `ok` (stops the helper, saves history, exits) |
 
 - **status.json** in `%APPDATA%\HallowNet` (written every 5 s, atomically): `app, version, updated, running, pingMs, pingP95Ms, jitterMs,
   lossPct, downKBps, upKBps, pingTarget, gameTarget, gaming, helper, helperState, adapter, wifiSignalPct, vpn, diagnosing, verdict,
-  alertsToday, trayHosted, look, lastCrash`.
+  alertsToday, trayHosted, look, lastCrash` - 1.6 adds `outages7d, outageSeconds7d, watchedSeconds7d, outageNowSeconds` (confirmed outages only) and `vpnSilences7d` (silent behind a VPN), always numbers.
 - Reads **Hallow VPN**'s `%APPDATA%\HallowVPN\status.json` (`running, connected, connecting, protocol, server, updated`; adapters named
   "Hallow VPN" / "HallowNordLynx" are recognised as the VPN) and **Hallow Torrents**' `%APPDATA%\HallowTorrents\status.json` (`running,
   downKBps, upKBps, active`). Files older than 2 minutes or `running: false` count as not running. They're never started or written.
@@ -267,7 +299,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
   - `src\Setup.cs` - `Apps`: `new HallowApp { Name = "Net", Icon = "gauge-high", Desc = "What your connection is really doing: speeds per adapter, apps online, ping / jitter / loss to the game's server, and a one-click Wi-Fi vs internet vs game check - no admin" }`;
     repo `Dom428/hallow-net`; start with Windows = `"<exe>" --tray`.
   - `src\icons\net.png` for the catalogue. `Uninstall.cs`: besides `%APPDATA%\HallowNet`, remove **`%LOCALAPPDATA%\HallowNet`**
-    (history.csv, timeline.csv, games.csv, apps.csv, load.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
+    (history.csv, timeline.csv, games.csv, apps.csv, load.csv, outages.csv) - say so. Call `HallowNet.exe --cmd quit` before stopping the process (it stops the helper cleanly; the
     package's `Uninstall.ps1` does both). Setup must **never** start the helper or pre-approve it.
 - **Hallow Remote** - a small "Net" panel from `status` (ping, loss, down / up, verdict) and a "Run the check" button (`diagnose`; poll
   `status` until `diagnosing` is false, then show `verdict`). No addresses, Wi-Fi names or app names are available over the pipe, on
@@ -280,7 +312,7 @@ two existing `.etl` files read-only (`--etl-check`, 306 and 460 events parsed); 
 ```powershell
 .\build.ps1          # HallowNet.exe (Windows' own .NET Framework 4.8 csc, C# 5 - nothing to install)
 .\build.ps1 -Tests   # also tests\NetTests.exe
-tests\NetTests.exe   # 408 checks, ~60 s
+tests\NetTests.exe   # 504 checks, ~60 s
 HallowNet.exe --snap snaps        # snaps\dark + snaps\light: every page from made-up data, plus the 900 px minimum width, a check in progress, the update question and the notice; 1.2: History > Per game and a game's detail, the upload limit dialog, an app with a limit, the report; 1.3: History > Per app (on and off), the delete question, a match socket on the Ping page and the game's page, Settings with the Performance Log Users note; 1.4: Diagnose with a finished check under load (`diagnose-load-line`, `-home`, `-none`, `-lost`, `-line-narrow`) and one in progress (`diagnose-load-running`); 1.5: upload checks (`diagnose-load-up-line`, `-narrow`, `-window`, `diagnose-load-up-home`, `diagnose-load-up-none`, `diagnose-load-up-running`), nothing checked yet (`diagnose-load-empty`), every load snapshot with the download / upload grades and the made-up weeks, and an IPv6-only network (`ping-v6`, `settings-v6`, `settings-v6-narrow`)
 HallowNet.exe --net-check         # developer: read-only look at this PC's network, numbers only; pings only the default gateway
 HallowNet.exe --etl-check <file>  # developer: parses an existing .etl file read-only (checks the helper's ETW consumer layout)
@@ -318,9 +350,19 @@ worst check, downloads apart from uploads), the IPv6 decision on made-up address
 route / gateway / usable address, dual stack kept on IPv4, your own address never changed, the switch on / off and in old settings
 files) and the engine on a made-up IPv6-only routing table, toast XML with the two buttons (escaping, routing a click), only the
 after-game summary getting them, and the new screens in light and dark.
+1.6 adds (`tests\OutageTests.cs`): the outage log on made-up seconds (start / end / length, home / line / not known, bad spells, sleeping,
+unplugging, VPNs and kill switches, one address silent, data still arriving, networks that block pings, the clock set back, midnight,
+ranges, time of day), outages.csv (a restart in the middle of an outage, broken lines, a locked file, the caps, clear + undo), the text and
+CSV reports over a clock change, the engine on scripted pings, the status numbers, and the page in light and dark. Behind a VPN
+(all on made-up adapters, routes and pings): the line dying, the VPN's server dying, a deliberate disconnect, a server switch, the kill
+switch, sleep, Tailscale only, the routing-table and connection-status bytes, and that nothing is sent around the tunnel.
 
 ## Honest limits
 
+- The outage log sees what one PC sees. It can't tell the modem from the provider's line, it can't tell a router without power from a pulled
+  cable (the PC just has no connection then - shown as "no connection", not as an outage), and with a VPN on
+  it usually can't tell the line from the VPN's server (listed apart as "Behind the VPN"). If only one internet address can be asked, a failure of just that address looks like an outage; the report says how many
+  were silent. Not yet seen on a real outage: tested on scripted pings only.
 - Without the helper there are **no per-app speeds** (Windows doesn't give them to normal users) and **UDP game servers can't be seen**
   directly - 1.3's match-socket guess only works when the game opens a TCP connection together with its match socket, and it can
   be wrong (a matchmaking or voice server that connects at the same moment). It's labelled as a guess; the helper is the sure way.

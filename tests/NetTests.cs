@@ -20,7 +20,7 @@ using System.Windows;
 
 namespace HallowNet.Tests
 {
-    public static class Run
+    public static partial class Run   // 1.6: the outage log's tests are in OutageTests.cs
     {
         static int pass, fail;
         static void Ok(bool c, string name) { if (c) { pass++; Console.WriteLine("ok   " + name); } else { fail++; Console.WriteLine("FAIL " + name); } }
@@ -48,6 +48,13 @@ namespace HallowNet.Tests
                 LoadChecks15();
                 LoadBooks();
                 PublicPicks();
+                OutageLogic();
+                OutageFile();
+                OutageReports();
+                OutageEngine();
+                VpnSilenceLogic();
+                VpnServerRoute();
+                VpnSilenceEngine();
                 ToastActions();
                 GamePicking();
                 TablesAndWifi();
@@ -70,6 +77,7 @@ namespace HallowNet.Tests
                 Pages13();
                 Pages14();
                 Pages15();
+                Pages16();
             }
             catch (Exception e) { fail++; Console.WriteLine("FAIL exception: " + e); }
             Cleanup();

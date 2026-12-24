@@ -23,6 +23,7 @@ namespace HallowNet
         public readonly GameHistoryBook GameBook = new GameHistoryBook();   // 1.2: ping history per game
         public readonly AppHistoryBook AppHistory = new AppHistoryBook();   // 1.3: per-app history (opt-in, the helper's numbers)
         public readonly UdpWatch UdpGuess = new UdpWatch();                 // 1.3: the game's UDP match socket without the helper
+        public readonly OutageBook Outages = new OutageBook();             // 1.6: the outage log (outages.csv)
         public Func<DateTime> Now = () => DateTime.Now;
         public Func<bool> FullScreenNow = () => GameWatcher.FullscreenOn;
         public Func<VpnState> VpnSource = Siblings.Vpn; public Func<TorrentsState> TorrentsSource = Siblings.Torrents;
@@ -64,8 +65,10 @@ namespace HallowNet
             S = s; Net = net; Pinger = pinger;
             Games = new GameWatcher(procs);
             Pings = new PingBook(pinger) { Now = () => Now(), SpikeMs = s.SpikeMs };
+            Outages.Ended = r => Alerts.Raise(EventKinds.Offline, r.Where == OutageWhere.VpnTrouble ? "The VPN had trouble for " + OutageReport.Length(r) + " - its server still answered, so your line worked." : r.Where == OutageWhere.Vpn ? "No answer through the VPN for " + OutageReport.Length(r) + " - your line or the VPN server, can't tell which." : "The internet was out for " + OutageReport.Length(r) + (r.Where == OutageWhere.Line ? " - your router still answered." : r.Where == OutageWhere.Home ? " - your router was silent too." : "."), false, Gaming);   // quiet: the Timeline only
             Pings.Sampled += (series, sample) =>
             {
+                lock (outSamples) { outSamples.Add(Tuple.Create(series, !double.IsNaN(sample.Ms))); if (outSamples.Count > 200) outSamples.RemoveAt(0); }
                 if (series.Key == MainKey) lock (mainSamples) mainSamples.Add(sample.Ms);
                 if (series.Key == TargetKeys.Game) lock (gameSamples) gameSamples.Add(sample);
                 else if (series.Key == TargetKeys.Public) lock (gameSamples) publicSamples.Add(sample);
@@ -108,6 +111,7 @@ namespace HallowNet
             // the tables when the Apps page is open, every 5 s while a game runs (its server), and right away when a game starts
             if ((WantApps && Ticks % 2 == 0) || (GameKey != null && (Ticks % 5 == 0 || GameKey != gameBefore)) || AppsAt == DateTime.MinValue) RefreshApps();
             UpdateTargets();
+            WatchOutages(now, act4 != null, act6 != null);
             CheckAlerts(now);
             // history: the main target's pings this second, and the active adapter's speed
             List<double> ps; lock (mainSamples) { ps = mainSamples.ToList(); mainSamples.Clear(); }
@@ -117,6 +121,78 @@ namespace HallowNet
             RecordGame(utc);
             AppHistory.Tick(utc);
         }
+
+        // ================================================================ 1.6: the outage log - fed with the pings of the last second
+        readonly List<Tuple<PingSeries, bool>> outSamples = new List<Tuple<PingSeries, bool>>();
+        IPAddress vpnServer; int serverOk, serverLost;   // the VPN's own server, when it's certain (VpnServer.cs)
+        readonly object confirmGate = new object(); bool confirmBusy, secondAnswers; int tries; string secondFor; DateTime confirmAt = DateTime.MinValue, confirmOkAt = DateTime.MinValue, confirmLostAt = DateTime.MinValue;
+        void WatchOutages(DateTime now, bool v4, bool v6)
+        {
+            List<Tuple<PingSeries, bool>> got; lock (outSamples) { got = outSamples.ToList(); outSamples.Clear(); }
+            var utc = now.ToUniversalTime(); var act = Active; var ph = Physical; var target = PublicIp;
+            // silent behind a VPN: look at the VPN's state every second instead of every five - a disconnect must not look like an outage
+            if (Vpn.Connected && got.Any(g => g.Item1.Key == TargetKeys.Public && !g.Item2)) try { Vpn = VpnSource() ?? new VpnState(); } catch { }
+            // the target only counts when it really is on the internet (you can type any address)
+            if (target != null && !OnInternet(target)) target = null;
+            bool vpnUp = act != null && act.Kind == Kinds.Vpn;
+            bool behind = act != null && act.Kind == Kinds.Vpn && !Vpn.Connecting;
+            if (!behind) vpnServer = null; else if (vpnServer == null || Ticks % 5 == 1) vpnServer = VpnServer.Find(Net.VpnPeer(), Net.HostRoutes(), ph);
+            var i = new OutageInput { Utc = utc, On = S.KeepOutages, LinkUp = act != null, Link = ph == null ? Kinds.Other : ph.Kind, HaveTarget = target != null, VpnOn = Vpn.Connected || Vpn.Connecting || vpnUp, VpnBusy = Vpn.Connecting, DownKBps = Rates.ActiveDown.Last };
+            i.Key = (ph == null ? "" : ph.Id + " " + ph.Gateway4) + "|" + (act == null ? "" : act.Id) + "|" + (Vpn.Connecting ? "ing" : Vpn.Connected ? "on " + Vpn.Server : "") + " " + vpnServer + "|" + string.Join(" ", AdapterList.Where(a => a.Kind == Kinds.Vpn && a.Up).Select(a => a.Id).OrderBy(x => x, StringComparer.Ordinal)) + "|" + target;
+            foreach (var g in got)
+            {
+                var s = g.Item1; if (Pings.Get(s.Key) != s) continue;   // the target changed since
+                if (s.Key == TargetKeys.Router) { if (g.Item2) i.RouterOk++; else i.RouterLost++; }
+                else if (s.Key == TargetKeys.Public) { if (g.Item2) i.MainOk++; else i.MainLost++; }
+                else if (OnInternet(s.Target) && !s.Target.Equals(RouterIp) && !s.Target.Equals(target))
+                {
+                    // your DNS server or the game's server, when it's on the internet: an answer proves the line works; silence only
+                    // says something when it normally answers
+                    if (g.Item2) i.OtherOk = true; else if (s.All().Any(x => !double.IsNaN(x.Ms))) i.OtherSilent = true;
+                }
+            }
+            // behind a VPN: only the VPN's own server, and only while the routing table sends it out of the physical adapter - every other
+            // address would go through the tunnel, or leak around it
+            // without one: the app's other public address, asked only while the first one is silent (and once after connecting, to know that it answers - 3 tries)
+            bool server = vpnServer != null; var second = server ? (target == null ? null : vpnServer) : target == null || i.VpnOn || act == null ? null : !target.Equals(PublicPick.V4Ip) && v4 ? PublicPick.V4Ip : !target.Equals(PublicPick.V6Ip) && v6 && act.Addresses.Any(PublicPick.GlobalV6) ? PublicPick.V6Ip : null;
+            lock (confirmGate)
+            {
+                var forKey = second == null ? null : i.Key + "|" + second;
+                if (forKey != secondFor) { secondFor = forKey; secondAnswers = false; tries = 0; confirmAt = confirmOkAt = confirmLostAt = DateTime.MinValue; }
+                if (server) { i.ServerOk = serverOk; i.ServerLost = serverLost; }
+                serverOk = serverLost = 0;
+                if (!server && i.MainLost > 0 && i.MainOk == 0)
+                {
+                    if (Within(utc, confirmOkAt, 6)) i.OtherOk = true;
+                    else if (secondAnswers && Within(utc, confirmLostAt, 12)) i.OtherSilent = true;
+                }
+            }
+            Outages.Step(i);
+            if (second == null || !i.On) return;
+            bool silent = i.MainLost > 0 && Outages.Silent; double every = silent ? (Outages.Current != null ? 5 : 2) : 60;
+            string mine;
+            lock (confirmGate)
+            {
+                if (confirmBusy || (!silent && (secondAnswers || tries >= 3 || i.MainOk == 0)) || Within(utc, confirmAt, every - 0.5)) return;
+                confirmBusy = true; confirmAt = utc; if (!silent) tries++; mine = secondFor;
+            }
+            Action ask = () =>
+            {
+                bool ok = false;
+                if (server && (ph == null || Net.PublicIndex(second) != ph.Index)) { lock (confirmGate) confirmBusy = false; return; }   // its own way out is gone: not pinged
+                try { ok = Pinger.Send(second, 64, Pings.TimeoutMs, null).Status == PingStatus.Ok; } catch { }
+                lock (confirmGate)
+                {
+                    confirmBusy = false; if (mine != secondFor) return;
+                    if (server) { if (ok) { secondAnswers = true; if (silent) serverOk++; } else if (silent && secondAnswers) serverLost++; return; }
+                    var at = Now().ToUniversalTime();
+                    if (ok) { secondAnswers = true; if (silent) confirmOkAt = at; confirmLostAt = DateTime.MinValue; } else if (silent) { confirmLostAt = at; confirmOkAt = DateTime.MinValue; }
+                }
+            };
+            if (Pings.Threads) ThreadPool.QueueUserWorkItem(_ => ask()); else ask();   // the app never waits for it; tests run it in line
+        }
+        static bool Within(DateTime now, DateTime at, double seconds) { var d = (now - at).TotalSeconds; return at != DateTime.MinValue && d >= 0 && d <= seconds; }
+        static bool OnInternet(IPAddress a) { return a != null && (Addr.IsPublic(a) || Addr.IsCgnat(a)); }
 
         // 1.2: the running game's session gets this second's pings to its server - or, when no server was found or it ignores ping,
         // to the public target (the session remembers which). Nothing is recorded when "Keep a ping history per game" is off.
@@ -397,7 +473,7 @@ namespace HallowNet
         public Dictionary<string, object> StatusNumbers()
         {
             var m = Main; var st = m == null ? new PingStats() : m.Stats(60, Now());
-            var today = Now().Date;
+            var today = Now().Date; var going = Outages.Current; if (going != null && going.Behind) going = null; var o = Outages.Summary(7, Now().ToUniversalTime());
             return new Dictionary<string, object> {
                 { "pingMs", R(st.P50) }, { "pingP95Ms", R(st.P95) }, { "jitterMs", R(st.Jitter) }, { "lossPct", R(st.LossPct) },
                 { "downKBps", Math.Round(Rates.ActiveDownKBps, 1) }, { "upKBps", Math.Round(Rates.ActiveUpKBps, 1) },
@@ -406,6 +482,8 @@ namespace HallowNet
                 { "wifiSignalPct", Wifi != null && Wifi.Connected && Wifi.Hidden == null ? (object)Wifi.SignalPct : null },
                 { "vpn", Vpn.Connected }, { "diagnosing", Diagnosing }, { "verdict", LastVerdict == null ? null : LastVerdict.Kind },
                 { "alertsToday", Alerts.List().Count(e => e.T.Date == today && (e.Kind == EventKinds.Spike || e.Kind == EventKinds.Loss || e.Kind == EventKinds.Download)) },
+                // 1.6: the outage log, the last 7 days (always numbers; outages = confirmed ones, silence behind a VPN is counted apart)
+                { "outages7d", o.Outages.Count }, { "outageSeconds7d", (long)Math.Round(o.DownTotal) }, { "watchedSeconds7d", (long)Math.Round(o.Watched) }, { "vpnSilences7d", o.Behind.Count }, { "outageNowSeconds", going == null ? 0L : (long)Math.Round(going.Seconds) },
             };
         }
         static object R(double v) { return double.IsNaN(v) ? null : (object)Math.Round(v, 1); }

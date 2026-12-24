@@ -19,7 +19,7 @@ using System.Windows.Threading;
 
 namespace HallowNet
 {
-    public class MainWindow : Window
+    public partial class MainWindow : Window   // 1.6: the outage log's page is in OutagesPage.cs
     {
         readonly Controller c; Engine E { get { return c.E; } }
         public string Page = "overview";
@@ -50,6 +50,7 @@ namespace HallowNet
         {
             if (page == "games") { page = "history"; HistoryView = "games"; HistoryGame = null; }   // 1.2: History > Per game
             if (page == "app-history") { page = "history"; HistoryView = "apps"; }                      // 1.3: History > Per app
+            if (page == "outages") { page = "history"; HistoryView = "outages"; }                      // 1.6: History > Outages
             if (Controller.PageIds.Contains(page) || page == "report") { if (page != Page) AppDetail = null; Page = page; if (page == "report") ReportText = null; }
             Refresh();
         }
@@ -89,7 +90,7 @@ namespace HallowNet
             var more = new Button { Content = "More", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), Margin = new Thickness(0, 0, 2, 0), ToolTip = "More" };
             more.Click += (s, e) => { var m = MoreMenu(); m.PlacementTarget = more; m.Placement = PlacementMode.Bottom; m.IsOpen = true; };
             right.Children.Add(more);
-            gear = new ToggleButton { Content = "Settings", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), ToolTip = "Settings" };
+            gear = new SwitchToggle { Content = "Settings", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), ToolTip = "Settings" };
             gear.Click += (s, e) => Go(Page == "settings" ? "overview" : "settings");
             right.Children.Add(gear);
             DockPanel.SetDock(right, Dock.Right); bar.Children.Add(right);
@@ -97,7 +98,7 @@ namespace HallowNet
             for (int i = 0; i < Controller.PageIds.Length; i++)
             {
                 var id = Controller.PageIds[i]; if (id == "settings") continue;   // Settings is the gear on the right
-                var b = new ToggleButton { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id };
+                var b = new SwitchToggle { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id };
                 b.Click += (s, e) => Go(id);
                 nav.Children.Add(b);
             }
@@ -132,6 +133,7 @@ namespace HallowNet
             m.Items.Add(new Separator());
             m.Items.Add(MI("Ping history per game", "gamepad", () => Go("games")));
             m.Items.Add(MI("Per-app history", "chart-column", () => Go("app-history")));
+            m.Items.Add(MI("Outage log", "ban", () => Go("outages")));
             m.Items.Add(MI("Share a connection report", "copy", () => Go("report")));
             m.Items.Add(new Separator());
             m.Items.Add(MI("Open the history folder", "folder-open", () => c.OpenFolder(Paths.LocalDir)));
@@ -400,7 +402,7 @@ namespace HallowNet
             foreach (var s in new[] { Tuple.Create(AppSorts.Connections, "Connections"), Tuple.Create(AppSorts.Down, "Download"), Tuple.Create(AppSorts.Up, "Upload"), Tuple.Create(AppSorts.Total, "This session"), Tuple.Create(AppSorts.Name, "Name") })
             {
                 var id = s.Item1;
-                var b = new ToggleButton { Content = s.Item2, Style = Ui.St("Pill"), IsChecked = AppSort == id, Margin = new Thickness(0, 0, 4, 0) };
+                var b = new SwitchToggle { Content = s.Item2, Style = Ui.St("Pill"), IsChecked = AppSort == id, Margin = new Thickness(0, 0, 4, 0) };
                 b.Click += (o, e) => { AppSort = id; Refresh(); };
                 sorts.Children.Add(b);
             }
@@ -864,6 +866,7 @@ namespace HallowNet
         {
             if (HistoryView == "games") { GamesPage(sp); return; }
             if (HistoryView == "apps") { AppHistoryPage(sp); return; }
+            if (HistoryView == "outages") { OutagesPage(sp); return; }
             var folder = Ui.Ghost("Open the history folder", "%LOCALAPPDATA%\\HallowNet - history.csv and timeline.csv", () => c.OpenFolder(Paths.LocalDir));
             H1("History", "The last 24 hours, one point a minute: ping (95th percentile) and packet loss to the main target, and the average download / upload. Shaded = a game was running.", sp, folder);
             sp.Children.Add(HistoryTabs());
@@ -905,10 +908,10 @@ namespace HallowNet
         FrameworkElement HistoryTabs()
         {
             var w = new WrapPanel { Margin = new Thickness(0, -6, 0, 14) };
-            foreach (var v in new[] { Tuple.Create("day", "Last 24 hours"), Tuple.Create("games", "Per game"), Tuple.Create("apps", "Per app") })
+            foreach (var v in new[] { Tuple.Create("day", "Last 24 hours"), Tuple.Create("games", "Per game"), Tuple.Create("apps", "Per app"), Tuple.Create("outages", "Outages") })
             {
                 var id = v.Item1;
-                var b = new ToggleButton { Content = v.Item2, Style = Ui.St("Pill"), IsChecked = HistoryView == id, Margin = new Thickness(0, 0, 4, 0) };
+                var b = new SwitchToggle { Content = v.Item2, Style = Ui.St("Pill"), IsChecked = HistoryView == id, Margin = new Thickness(0, 0, 4, 0) };
                 b.Click += (o, e) => { HistoryView = id; HistoryGame = null; Refresh(); };
                 w.Children.Add(b);
             }
@@ -1173,7 +1176,7 @@ namespace HallowNet
             foreach (var m in new[] { Tuple.Create(HelperModes.Off, "Off"), Tuple.Create(HelperModes.Session, "When I turn it on"), Tuple.Create(HelperModes.AtStart, "Ask each time Hallow Net starts") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Helper == id, Margin = new Thickness(0, 0, 4, 6) };
+                var b = new SwitchToggle { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Helper == id, Margin = new Thickness(0, 0, 4, 6) };
                 b.Click += (o, e) => { c.S.Helper = id; c.S.Save(); if (id == HelperModes.Off) c.TurnOffHelper(); Refresh(); };
                 modes.Children.Add(b);
             }
@@ -1222,7 +1225,7 @@ namespace HallowNet
             foreach (var m in new[] { Tuple.Create(AlertModes.All, "Toasts (never over a game)"), Tuple.Create(AlertModes.AfterGames, "Only a summary after games"), Tuple.Create(AlertModes.None, "No alerts at all") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Alerts == id, Margin = new Thickness(0, 0, 4, 6) };
+                var b = new SwitchToggle { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Alerts == id, Margin = new Thickness(0, 0, 4, 6) };
                 b.Click += (o, e) => { c.S.Alerts = id; c.S.Save(); Refresh(); };
                 am.Children.Add(b);
             }
@@ -1279,10 +1282,12 @@ namespace HallowNet
             pv.Children.Add(Ui.Small("History > Per game: the ping to each game's server, session by session (games.csv on this PC - game names and numbers, no addresses)."));
             pv.Children.Add(Ui.Switch("Keep a per-app history (stores app names)", c.S.KeepAppHistory, on => { c.S.KeepAppHistory = on; c.S.Save(); }));
             pv.Children.Add(Ui.Small("History > Per app: the busiest 5 apps of every minute while the helper is on, kept 24 hours (apps.csv on this PC - app names and bytes, no addresses). Off unless you switch it on; delete it any time on that page."));
+            pv.Children.Add(Ui.Switch("Keep an outage log", c.S.KeepOutages, on => { c.S.KeepOutages = on; c.S.Save(); }));
+            pv.Children.Add(Ui.Small("History > Outages: every internet drop and how much was watched, for the last 90 days (outages.csv on this PC - times and numbers, no addresses, no names)."));
             foreach (var line in new[] {
                 "Everything Hallow Net measures stays on this PC. The history (%LOCALAPPDATA%\\HallowNet) is numbers per minute - no addresses, no names; the per-game history adds game names, and the per-app history (if you switch it on) app names.",
                 "Other Hallow apps only see numbers (ping, loss, speeds, whether the helper is on) - never an address, a network name or an app name.",
-                "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn && E.PublicIp != null ? E.PublicIp.ToString() : "off") + ") and the game's server - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
+                "The only packets Hallow Net sends itself are pings: to your router, your DNS server, the public target (" + (c.S.PublicOn && E.PublicIp != null ? E.PublicIp.ToString() : "off") + ") and the game's server; while the public target is silent (and once after connecting), also " + PublicPick.V4 + " or " + PublicPick.V6 + " to be sure it's an outage (behind a VPN: the VPN's own server instead) - plus a name lookup when you click \"Look up names\", and the daily update check on GitHub." })
                 pv.Children.Add(Bullet("lock", line, Ui.Res("Muted")));
             sp.Children.Add(Ui.Card(pv));
 
@@ -1292,7 +1297,7 @@ namespace HallowNet
             foreach (var m in new[] { Tuple.Create(Look.Follow, "Follow Hallow"), Tuple.Create(Look.Dark, "Dark"), Tuple.Create(Look.Light, "Light") })
             {
                 var id = m.Item1;
-                var b = new ToggleButton { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Look == id, Margin = new Thickness(0, 0, 4, 0) };
+                var b = new SwitchToggle { Content = m.Item2, Style = Ui.St("Pill"), IsChecked = c.S.Look == id, Margin = new Thickness(0, 0, 4, 0) };
                 b.Click += (o, e) => { c.S.Look = id; c.S.Save(); c.ApplyLook(true); };
                 lw.Children.Add(b);
             }

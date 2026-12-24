@@ -23,14 +23,14 @@ using WF = System.Windows.Forms;
 [assembly: AssemblyProduct("Hallow Net")]
 [assembly: AssemblyCompany("Hallow")]
 [assembly: AssemblyDescription("What your connection is really doing: speeds, apps, ping, and whether it's your Wi-Fi, your internet or the game")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyFileVersion("1.6.0.0")]
 
 namespace HallowNet
 {
     public static class Program
     {
-        public const string Version = "1.5";
+        public const string Version = "1.6";
         [STAThread]
         public static int Main(string[] args)
         {
@@ -137,6 +137,8 @@ namespace HallowNet
             E.AppHistory.Load(Paths.AppsFile, DateTime.UtcNow);   // 1.3: loaded even while recording is off, so you can still see or delete it
             E.LoadBook.Load(Paths.LoadFile);                       // 1.5: checks under load from earlier sessions
             E.LoadFinished = r => SaveLoads();
+            E.Outages.Load(Paths.OutagesFile);                     // 1.6: before the first tick - an outage may still be going
+            E.Outages.Changed = SaveOutages;
             ForgetEndedLimits();
             E.Alerts.Toast = (t, x) => ui.BeginInvoke(new Action(() => ShowToast(t, x)));
             E.Alerts.SummaryToast = (t, x) => ui.BeginInvoke(new Action(() => ShowToast(t, x, Toasts.SummaryButtons)));   // 1.5: with Open Timeline / Run the check
@@ -175,10 +177,13 @@ namespace HallowNet
             if (st != null && st.Replied) t += ", ping " + Classifier.Ms(st.P50);
             return t.Length > 63 ? t.Substring(0, 63) : t;
         }
-        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; var g = E.GameBook; var ap = E.AppHistory; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); g.Save(Paths.GamesFile); SaveAppsIfAny(ap); SaveLoadsIfAny(E.LoadBook); }) { IsBackground = true }.Start(); }
+        void SaveData() { if (SnapMode) return; var h = E.History; var a = E.Alerts; var g = E.GameBook; var ap = E.AppHistory; new Thread(() => { h.Save(Paths.HistoryFile); a.Save(TimelineFile); g.Save(Paths.GamesFile); SaveAppsIfAny(ap); SaveLoadsIfAny(E.LoadBook); SaveOutagesIfAny(E.Outages); }) { IsBackground = true }.Start(); }
         // 1.5: load.csv is written once there's a check in it
         static void SaveLoadsIfAny(LoadBook b) { if (b.Count > 0 || File.Exists(Paths.LoadFile)) b.Save(Paths.LoadFile); }
         public void SaveLoads() { if (SnapMode) return; var b = E.LoadBook; new Thread(() => SaveLoadsIfAny(b)) { IsBackground = true }.Start(); }
+        // 1.6: outages.csv - every 5 minutes, and at once when an outage opens, goes on for a minute or ends (a crash loses little)
+        static void SaveOutagesIfAny(OutageBook b) { if (!b.Empty || File.Exists(Paths.OutagesFile)) b.Save(Paths.OutagesFile); }
+        public void SaveOutages() { if (SnapMode) return; var b = E.Outages; new Thread(() => SaveOutagesIfAny(b)) { IsBackground = true }.Start(); }
         // 1.3: apps.csv is only written once there is (or was) something in it - recording is what creates it
         static void SaveAppsIfAny(AppHistoryBook ap) { if (ap.List().Count > 0 || ap.CanUndo || File.Exists(Paths.AppsFile)) ap.Save(Paths.AppsFile); }
         public void SaveApps() { if (SnapMode) return; var ap = E.AppHistory; new Thread(() => SaveAppsIfAny(ap)) { IsBackground = true }.Start(); }
@@ -244,6 +249,15 @@ namespace HallowNet
         {
             if (SnapMode || Paths.TestMode) return null;
             var d = new Microsoft.Win32.SaveFileDialog { FileName = ConnectionReport.FileName(DateTime.Now), DefaultExt = ".txt", Filter = "Text file (*.txt)|*.txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
+            if (d.ShowDialog(owner) != true) return null;
+            try { File.WriteAllText(d.FileName, text.Replace("\n", "\r\n"), new UTF8Encoding(false)); return d.FileName; } catch (Exception e) { Flash("triangle-exclamation", "Couldn't save the report: " + e.Message, 4); return null; }
+        }
+        // 1.6: the outage report for the provider, as text or CSV
+        public OutageSummary OutageSummary(int days) { return E.Outages.Summary(days, E.Now().ToUniversalTime()); }
+        public string SaveOutageReport(Window owner, string text, bool csv)
+        {
+            if (SnapMode || Paths.TestMode) return null;
+            var d = new Microsoft.Win32.SaveFileDialog { FileName = OutageReport.FileName(DateTime.Now, csv), DefaultExt = csv ? ".csv" : ".txt", Filter = csv ? "CSV table (*.csv)|*.csv" : "Text file (*.txt)|*.txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
             if (d.ShowDialog(owner) != true) return null;
             try { File.WriteAllText(d.FileName, text.Replace("\n", "\r\n"), new UTF8Encoding(false)); return d.FileName; } catch (Exception e) { Flash("triangle-exclamation", "Couldn't save the report: " + e.Message, 4); return null; }
         }
@@ -378,7 +392,7 @@ namespace HallowNet
         bool OnUi(Action a) { var op = ui.BeginInvoke(a); return op.Wait(TimeSpan.FromSeconds(10)) == DispatcherOperationStatus.Completed; }
         static string Ok(Dictionary<string, object> d) { return "ok " + Family.Json(d); }
         public static readonly string[] PageIds = { "overview", "apps", "ping", "diagnose", "timeline", "history", "settings" };
-        public static readonly string[] MorePages = { "games", "report", "app-history" };   // 1.2: History > Per game, the connection report (no tabs of their own); 1.3: History > Per app
+        public static readonly string[] MorePages = { "games", "report", "app-history", "outages" };   // 1.2: History > Per game, the connection report (no tabs of their own); 1.3: History > Per app; 1.6: History > Outages
         public string Command(string line)
         {
             var parts = (line ?? "").Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -458,7 +472,7 @@ namespace HallowNet
             if (pending == null) return;
             if (!Dialog.Ask(owner, "Install Hallow Net v" + Updater.Show(pending.Version) + " now?", UpdateQuestion, "Update now", "Not now")) return;
             var r = pending; UpdateText = "Updating...";
-            E.Helper.Stop(); E.History.Flush(); E.History.Save(Paths.HistoryFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile); E.AppHistory.Flush(); SaveAppsIfAny(E.AppHistory);
+            E.Helper.Stop(); E.History.Flush(); E.History.Save(Paths.HistoryFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile); E.AppHistory.Flush(); SaveAppsIfAny(E.AppHistory); SaveOutagesIfAny(E.Outages);
             new Thread(() => { var err = Updater.Install(r); ui.BeginInvoke(new Action(() => { UpdateText = err ?? "Installing - Hallow Net reopens by itself."; if (Main != null) Main.Refresh(); })); }) { IsBackground = true }.Start();
         }
 
@@ -469,7 +483,7 @@ namespace HallowNet
             try { WriteStatusSync(false); } catch { }
             Family.Stopping = true;
             E.Dispose();   // stops the ping threads and tells the helper to stop
-            try { E.History.Flush(); E.History.Save(Paths.HistoryFile); E.Alerts.Save(TimelineFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile); E.AppHistory.Flush(); SaveAppsIfAny(E.AppHistory); } catch { }
+            try { E.History.Flush(); E.History.Save(Paths.HistoryFile); E.Alerts.Save(TimelineFile); E.GameBook.End(DateTime.UtcNow); E.GameBook.Save(Paths.GamesFile); E.AppHistory.Flush(); SaveAppsIfAny(E.AppHistory); SaveOutagesIfAny(E.Outages); } catch { }
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             foreach (Window w in Application.Current.Windows.Cast<Window>().ToList()) try { w.Close(); } catch { }
             Application.Current.Shutdown();

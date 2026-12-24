@@ -68,6 +68,8 @@ namespace HallowNet
         WifiInfo Wifi(AdapterInfo a, bool includeName);
         bool TcpBytes(TcpConn c, out ulong inBytes, out ulong outBytes);   // false = not available (collection is off - the usual case)
         string ProcessName(int pid, out string path);
+        List<HostRoute> HostRoutes();                                      // 1.6: the routing table's single-address routes (read only)
+        IPAddress VpnPeer();                                               // 1.6: the server of Windows' own VPN connection, null = none / not known
     }
 
     public static class Addr
@@ -197,6 +199,9 @@ namespace HallowNet
             }
             catch { return -1; }
         }
+
+        public List<HostRoute> HostRoutes() { try { return VpnServer.ReadRoutes(); } catch { return new List<HostRoute>(); } }
+        public IPAddress VpnPeer() { try { return VpnServer.ReadPeer(); } catch { return null; } }
 
         // ---------------- connections
         [DllImport("iphlpapi.dll", SetLastError = true)] static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int af, int tableClass, uint reserved);

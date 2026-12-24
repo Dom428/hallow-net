@@ -101,6 +101,11 @@ namespace HallowNet
                 Snap.Save(lim2, Path.Combine(into, "dialog-limit-change.png"), lim2.Width, 0); lim2.Close();
                 mw.Go("apps"); mw.AppDetail = "onedrive"; shot("apps", "apps-detail-limit"); mw.AppDetail = null;
                 shot("report", "report"); narrow("report", "report");
+                // 1.6: the outage log - 30 / 7 / 90 made-up days, an outage going on, and a fresh install
+                mw.HistoryView = "outages"; shot("history", "history-outages"); narrow("history", "history-outages");
+                mw.OutageDays = 7; shot("history", "history-outages-7"); mw.OutageDays = 90; shot("history", "history-outages-90"); narrow("history", "history-outages-90"); mw.OutageDays = 30;
+                var noVpn = c.E.Vpn; c.E.Vpn = new VpnState { Running = true, Connected = true }; shot("history", "history-outages-vpn"); c.E.Vpn = noVpn;
+                c.E.Outages.Seed(When.ToUniversalTime(), new OutageDay[0], new OutageRow[0]); shot("history", "history-outages-empty"); SeedOutages(c.E.Outages); mw.HistoryView = "day";
                 // the dialogs: the update question and the small notice (drawn, never shown)
                 var ask = Dialog.Build("Install Hallow Net v1.2 now?", Controller.UpdateQuestion, "Update now", "Not now");
                 Snap.Save(ask, Path.Combine(into, "dialog-update.png"), ask.Width, 0); ask.Close();
@@ -280,7 +285,42 @@ namespace HallowNet
             TraceRights.GroupSids = () => new[] { "S-1-1-0", "S-1-5-32-545", TraceRights.PerformanceLogUsers };
             // 1.5: seven made-up weeks of checks under load (load.csv): downloads getting better after a router change, uploads bad
             SeedLoads(e.LoadBook);
+            SeedOutages(e.Outages);   // 1.6
             return c;
+        }
+
+        // 1.6: an invented outage log: 75 days, the PC on from the afternoon to midnight (some mornings), a line that drops most in the
+        // evening, one evening the router hung, one night the PC restarted in the middle
+        public static void SeedOutages(OutageBook book)
+        {
+            var rnd = new Random(8); var days = new List<OutageDay>(); var rows = new List<OutageRow>(); var first = When.Date.AddDays(-74);
+            for (int k = 0; k < 75; k++)
+            {
+                var date = first.AddDays(k); if (k == 30 || k == 31 || k == 32 || k == 58) continue;   // away
+                var d = new OutageDay { Date = date, Unclear = 40 + rnd.Next(60), NoLink = k % 9 == 0 ? 600 : 0 };
+                int from = k % 3 == 0 ? 9 : 15; for (int h = from; h < 24; h++) if (date.AddHours(h) < When) d.Up[h] = date.AddHours(h + 1) > When ? 2400 : 3600;
+                days.Add(d);
+                Action<int, int, int, string, bool> add = (h, m, sec, where, spell) =>
+                {
+                    var a = date.AddHours(h).AddMinutes(m).AddSeconds(rnd.Next(0, 60)); if (a.AddSeconds(sec) > When || d.Up[h] <= 0) return; var u = a.ToUniversalTime();
+                    rows.Add(new OutageRow { Start = u, End = u.AddSeconds(sec), Seconds = sec, Spell = spell, Where = where, Link = Kinds.WiFi, Targets = 1, Sent = spell ? sec : 0, Lost = spell ? sec * (14 + rnd.Next(25)) / 100 : 0, RouterOk = where == OutageWhere.Line ? sec : 0, RouterLost = where == OutageWhere.Home ? sec : 0 });
+                    if (!spell) { double left = sec; int hh = h; while (left > 0 && hh < 24) { var t = Math.Min(left, 3600 - (hh == h ? m * 60 : 0)); d.Up[hh] = Math.Max(0, d.Up[hh] - t); d.Down[hh] += t; left -= t; hh++; } }
+                };
+                if (k % 7 == 2 || k == 66 || k == 71) add(20, rnd.Next(0, 50), 40 + rnd.Next(400), OutageWhere.Line, false);
+                if (k % 11 == 3) add(21, rnd.Next(0, 40), 15 + rnd.Next(60), OutageWhere.Line, false);
+                if (k == 69) add(19, 12, 3100, OutageWhere.Line, false);
+                if (k == 61) add(17, 5, 190, OutageWhere.Home, false);
+                if (k % 13 == 4) add(16, rnd.Next(0, 50), 14 + rnd.Next(30), OutageWhere.Line, false);
+                if (k == 60 || k == 70 || k == 73)
+                {
+                    // three evenings behind the VPN: the line or its server, once the tunnel only
+                    int sec = k == 60 ? 260 : k == 70 ? 95 : 41; var u = date.AddHours(18).AddMinutes(7).ToUniversalTime(); d.Vpn += sec; d.Up[18] -= sec;
+                    rows.Add(new OutageRow { Start = u, End = u.AddSeconds(sec), Seconds = sec, Vpn = true, Link = Kinds.Ethernet, RouterOk = sec, Where = k == 70 ? OutageWhere.VpnTrouble : OutageWhere.Vpn, ServerOk = k == 70 ? 20 : 0, ServerLost = k == 73 ? 9 : 0, EndSeen = k != 60 });
+                }
+                if (k % 6 == 1) add(20 + rnd.Next(0, 3), rnd.Next(0, 50), 60 + rnd.Next(300), k % 12 == 1 ? OutageWhere.Home : OutageWhere.Line, true);
+            }
+            var cut = rows.Where(r => !r.Spell).OrderBy(r => r.Start).Last(r => r.Where == OutageWhere.Line); cut.HiddenSeconds = 95; cut.End = cut.End.AddSeconds(95);
+            book.Seed(days[0].Date.AddHours(9).ToUniversalTime(), days, rows);
         }
 
         // 1.5: invented checks under load - a few a week for 7 weeks; the download grade improves (an SQM router, 3 weeks ago), the
