@@ -1278,15 +1278,31 @@ namespace HallowNet.Tests
                 mw.Go("overview");
                 var c2 = (UIElement)mw.Content; mw.Content = null; var h2 = new System.Windows.Controls.Border { Width = 1100, Child = c2 }; h2.Measure(new Size(1100, double.PositiveInfinity)); h2.Arrange(new Rect(h2.DesiredSize));
                 var ov = Texts(h2);
-                Ok(new[] { "OVERVIEW", "APPS", "PING", "DIAGNOSE", "TIMELINE", "HISTORY" }.All(x => ov.Contains(x)) && ov.Contains("DOWNLOAD") && ov.Contains("PACKET LOSS") && ov.Any(x => x.StartsWith("Down ")), "v1.1: text tabs on top, the dashboard tiles and the status bar (" + (light ? "light" : "dark") + ")");
+                Ok(ov.Count(x => x == "Overview") == 1 && ov.Contains("Diagnose now") && ov.Contains("DOWNLOAD") && ov.Contains("PACKET LOSS") && ov.Any(x => x.StartsWith("Down ")), "v1.1: the title once, Diagnose now, the dashboard tiles and the status bar (" + (light ? "light" : "dark") + ")");
                 Ok(!ov.Any(x => x.Contains("Made-up network")) && ov.Any(x => x.StartsWith("Wi-Fi - signal 78%")), "overview: 'Wi-Fi' + signal, the network name hidden by default");
                 mw.Content = h2.Child; h2.Child = null;
                 c.S.ShowNetworkName = true; c.E.Wifi = c.E.Net.Wifi(c.E.Physical, true); mw.Go("overview");
                 var c3 = (UIElement)mw.Content; mw.Content = null; var h3 = new System.Windows.Controls.Border { Width = 1100, Child = c3 }; h3.Measure(new Size(1100, double.PositiveInfinity)); h3.Arrange(new Rect(h3.DesiredSize));
                 Ok(Texts(h3).Any(x => x.Contains("Made-up network")), "overview: the network name when 'show network name' is ticked");
                 mw.Content = h3.Child; h3.Child = null;
+                // 1.7: every page has its icon in the bar on the left, and all of them show at the smallest window
+                double last = 0, room = 0; bool icons = false; string names = "", end = "";
+                Snap.Save(mw, Path.Combine(Dir, "rail.png"), mw.MinWidth, mw.MinHeight - 40, v =>
+                {
+                    var rail = Find<Rail>(v).First(); rail.Fit(); rail.UpdateLayout(); room = rail.ActualHeight - rail.End.ActualHeight;
+                    var ps = rail.Pages.Children.OfType<RailButton>().ToList(); var es = rail.End.Children.OfType<RailButton>().ToList(); icons = ps.Concat(es).All(b => b.Icon != null && b.Visibility == Visibility.Visible);
+                    names = string.Join(",", ps.Select(b => (string)b.Content)); end = string.Join(",", es.Select(b => (string)b.Content)); last = ps.Last().TranslatePoint(new Point(0, ps.Last().ActualHeight), rail).Y;
+                });
+                File.Delete(Path.Combine(Dir, "rail.png"));
+                Ok(icons && names == "Overview,Apps,Ping,Diagnose,Timeline,History" && end == "More,Settings" && last > 100 && last <= room, "1.7 rail: every page has an icon and fits at the smallest window (" + Math.Round(last) + " of " + Math.Round(room) + ", " + (light ? "light" : "dark") + ")");
                 mw.CloseForReal(); c.E.Dispose();
             }
+        }
+        static List<T> Find<T>(DependencyObject root) where T : DependencyObject
+        {
+            var l = new List<T>(); if (root is T) l.Add((T)root);
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++) l.AddRange(Find<T>(System.Windows.Media.VisualTreeHelper.GetChild(root, i)));
+            return l;
         }
         static List<string> Texts(DependencyObject root)
         {

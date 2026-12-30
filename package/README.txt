@@ -1,9 +1,13 @@
-HALLOW NET 1.6 - what your connection is really doing, for gamers on Windows 11
+HALLOW NET 1.7 - what your connection is really doing, for gamers on Windows 11
 
 HOW TO INSTALL
 1. Right-click the zip > Properties > tick "Unblock" > OK
 2. Right-click the zip > Extract All
 3. Double-click INSTALL.bat (no admin needed)
+
+WHAT'S NEW IN 1.7
+- A new look: neutral black or clean white, rounder corners, the pages as icons in a slim bar on the left (hover for the name).
+  More and Settings are at the bottom of the bar; Diagnose now stays at the top right. Nothing else changed.
 
 WHAT'S NEW IN 1.6
 - Outage log for your internet provider (History > Outages): every time the internet stopped answering - when, how long, and whether

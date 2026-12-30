@@ -24,6 +24,7 @@ namespace HallowNet
         readonly Controller c; Engine E { get { return c.E; } }
         public string Page = "overview";
         static readonly string[] PageNames = { "Overview", "Apps", "Ping", "Diagnose", "Timeline", "History", "Settings" };
+        static readonly string[] PageIcons = { "gauge-high", "layer-group", "heart-pulse", "stethoscope", "bell", "chart-column", "gear" };   // 1.7: the bar on the left
         ContentControl body; StackPanel nav; ScrollViewer scroll;
         bool closingForReal; int ticks; string helperSeen;
         public string AppDetail;            // the app whose remote ends are shown (key), null = the list
@@ -66,57 +67,53 @@ namespace HallowNet
             Refresh();
         }
 
-        // v1.1 (the Hallow Hub 2.28 look): text tabs along the top with the accent underline, Diagnose now / More / Settings on the
-        // right, the page full width under them (its content centred), and a slim status bar at the bottom
+        // 1.7 (Graphite): the pages are icons in a bar on the left (Rail.cs) with More and Settings at its bottom; the page's title stays
+        // put in one row with Diagnose now on the right, the page scrolls under it, and a slim status bar is at the bottom
         FrameworkElement Build()
         {
+            var root = new DockPanel { LastChildFill = true };
+            var rail = new Rail(Program.AppIcon(), "Hallow Net " + Program.Version); DockPanel.SetDock(rail, Dock.Left); root.Children.Add(rail);
+            nav = rail.Pages;
+            for (int i = 0; i < Controller.PageIds.Length; i++)
+            {
+                var id = Controller.PageIds[i]; if (id == "settings") continue;   // Settings is at the bottom of the bar
+                var b = new RailButton(PageNames[i], PageIcons[i], PageNames[i]) { Tag = id };
+                b.Click += (s, e) => Go(id);
+                nav.Children.Add(b);
+            }
+            var more = new RailButton("More", "ellipsis", "More");
+            more.Click += (s, e) => { more.IsChecked = false; var m = MoreMenu(); m.PlacementTarget = more; m.Placement = PlacementMode.Right; m.IsOpen = true; };
+            rail.End.Children.Add(more);
+            gear = new RailButton("Settings", "gear", "Settings");
+            gear.Click += (s, e) => Go(Page == "settings" ? "overview" : "settings");
+            rail.End.Children.Add(gear);
             var g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             g.RowDefinitions.Add(new RowDefinition());
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var top = new Border { BorderBrush = Ui.Res("PanelHi"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 0, 12, 0) };
-            var bar = new DockPanel { LastChildFill = true };
-            var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 18, 0) };
-            try { var src = Program.AppIcon(); if (src != null) title.Children.Add(new Image { Source = src, Width = 22, Height = 22, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center }); } catch { }
-            title.Children.Add(new TextBlock { Text = "HALLOW", FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Accent.Brush, VerticalAlignment = VerticalAlignment.Center });
-            title.Children.Add(new TextBlock { Text = " Net", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-            title.ToolTip = "Hallow Net " + Program.Version;
-            DockPanel.SetDock(title, Dock.Left); bar.Children.Add(title);
-            // right: the main action, the rarer things in "More", Settings
-            var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var dg = new Button { Content = "Diagnose now", Style = Ui.St("Btn"), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 6, 0), ToolTip = "Is it my Wi-Fi, my internet or the game? (20 seconds)" };
-            dg.Click += (s, e) => { E.StartDiagnosis(); Go("diagnose"); };
-            right.Children.Add(dg);
-            var more = new Button { Content = "More", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), Margin = new Thickness(0, 0, 2, 0), ToolTip = "More" };
-            more.Click += (s, e) => { var m = MoreMenu(); m.PlacementTarget = more; m.Placement = PlacementMode.Bottom; m.IsOpen = true; };
-            right.Children.Add(more);
-            gear = new SwitchToggle { Content = "Settings", Tag = "icon", Style = Ui.St("Ghost"), Padding = new Thickness(9, 8, 9, 8), ToolTip = "Settings" };
-            gear.Click += (s, e) => Go(Page == "settings" ? "overview" : "settings");
-            right.Children.Add(gear);
-            DockPanel.SetDock(right, Dock.Right); bar.Children.Add(right);
-            nav = new StackPanel { Orientation = Orientation.Horizontal };
-            for (int i = 0; i < Controller.PageIds.Length; i++)
-            {
-                var id = Controller.PageIds[i]; if (id == "settings") continue;   // Settings is the gear on the right
-                var b = new SwitchToggle { Content = PageNames[i].ToUpperInvariant(), Style = Ui.St("Tab"), Tag = id };
-                b.Click += (s, e) => Go(id);
-                nav.Children.Add(b);
-            }
-            bar.Children.Add(nav);
-            top.Child = bar; g.Children.Add(top);
+            // the page's title and its own quiet action (Refresh puts them here), and the main action
+            bar = new DockPanel { LastChildFill = true, MaxWidth = 1100 };
+            diagnose = new Button { Content = "Diagnose now", Style = Ui.St("Btn"), Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(12, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom, ToolTip = "Is it my Wi-Fi, my internet or the game? (20 seconds)" };
+            diagnose.Click += (s, e) => { E.StartDiagnosis(); Go("diagnose"); };
+            DockPanel.SetDock(diagnose, Dock.Right); bar.Children.Add(diagnose);
+            head = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom }; bar.Children.Add(head);
+            var top = new Border { Padding = new Thickness(24, 18, 24, 0), Child = bar }; g.Children.Add(top);
             body = new ContentControl();
             scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            scroll.ScrollChanged += (s, e) => { var r = 24 + Math.Max(0, scroll.ActualWidth - scroll.ViewportWidth); if (top.Padding.Right != r) top.Padding = new Thickness(24, 18, r, 0); };   // in line with the page beside a scroll bar
             Grid.SetRow(scroll, 1); g.Children.Add(scroll);
             // the slim status bar: a running check's progress, the helper, and the live numbers
-            var sb = new Border { BorderBrush = Ui.Res("PanelHi"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(18, 0, 18, 0), Height = 30 };
+            var sb = new Border { Padding = new Thickness(24, 0, 24, 0), Height = 34 };
             var sd = new DockPanel { LastChildFill = true };
             statusRight = new TextBlock { FontSize = 11.5, Foreground = Ui.Res("Muted"), VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(statusRight, Dock.Right); sd.Children.Add(statusRight);
             statusLeft = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };   // the text trims when the window is narrow
             sd.Children.Add(statusLeft);
             sb.Child = sd; Grid.SetRow(sb, 2); g.Children.Add(sb);
-            return g;
+            root.Children.Add(g);
+            return root;
         }
+        DockPanel bar; StackPanel head; Button diagnose;
         ToggleButton gear; TextBlock statusRight; DockPanel statusLeft;
 
         MenuItem MI(string text, string icon, Action act)
@@ -125,7 +122,7 @@ namespace HallowNet
             if (act != null) mi.Click += (s, e) => act();
             return mi;
         }
-        // the top bar's "More": the rarer things (each is also on its page)
+        // the bar's "More": the rarer things (each is also on its page)
         ContextMenu MoreMenu()
         {
             var m = new ContextMenu();
@@ -186,7 +183,7 @@ namespace HallowNet
             foreach (var b in nav.Children.OfType<ToggleButton>()) b.IsChecked = (string)b.Tag == Page;
             if (gear != null) gear.IsChecked = Page == "settings";
             helperSeen = E.Helper.State;
-            var sp = new StackPanel { Margin = new Thickness(32, 22, 32, 28), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var sp = new StackPanel { Margin = new Thickness(24, 0, 24, 28), MaxWidth = 1100, HorizontalAlignment = HorizontalAlignment.Stretch };
             try
             {
                 switch (Page)
@@ -202,6 +199,12 @@ namespace HallowNet
                 }
             }
             catch (Exception e) { sp.Children.Add(Ui.Small("Couldn't draw this page: " + e.Message)); }
+            // 1.7: the title (with the way back over it on a detail page) moves into the row that doesn't scroll
+            head.Children.Clear();
+            int at = -1; for (int i = 0; i < sp.Children.Count && i < 2; i++) if (Equals(((FrameworkElement)sp.Children[i]).Tag, "title")) at = i;
+            for (; at >= 0; at--) { var x = sp.Children[0]; sp.Children.RemoveAt(0); head.Children.Add(x); }
+            diagnose.Style = Ui.St(Page == "overview" || Page == "apps" || Page == "ping" || Page == "timeline" ? "Accent" : "Btn");   // the other pages have a main action of their own
+            bar.MaxWidth = sp.MaxWidth;   // the narrower pages (Settings, the report) keep the title in line
             body.Content = sp;
         }
 
@@ -210,7 +213,7 @@ namespace HallowNet
         // v1.1: the page title (22 px), its muted line, and an optional quiet action on the right
         static TextBlock H1(string text, string sub, StackPanel into, FrameworkElement action)
         {
-            var d = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
+            var d = new DockPanel { Tag = "title", Margin = new Thickness(0, 0, 0, 3) };
             if (action != null) { action.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(action, Dock.Right); d.Children.Add(action); }
             d.Children.Add(new TextBlock { Text = text, FontSize = 22, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             into.Children.Add(d);
@@ -218,7 +221,7 @@ namespace HallowNet
         }
         static Border Note(string text, string icon, bool warn)
         {
-            var b = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 8, 0, 0) };
+            var b = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 8, 0, 0) };
             var d = new DockPanel();
             var ic = Icons.Make(icon, 13, warn ? Pal.B("#FFB060") : Ui.Res("Muted")); ic.Margin = new Thickness(0, 1, 10, 0); ic.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ic, Dock.Left); d.Children.Add(ic);
             d.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11.5, Foreground = warn ? Pal.B("#FFB060") : Ui.Res("Muted") });
@@ -257,7 +260,7 @@ namespace HallowNet
             sp.Children.Add(v);
             sp.Children.Add(new TextBlock { Text = sub ?? "", FontSize = 11.5, Foreground = Ui.Res("Muted"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
             if (spark != null) { spark.Margin = new Thickness(0, 10, 0, 0); sp.Children.Add(spark); }
-            return new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(10), Padding = new Thickness(18, 14, 18, 14), Child = sp };
+            return new Border { Background = Ui.Res("Panel"), CornerRadius = new CornerRadius(16), Padding = new Thickness(18, 14, 18, 14), Child = sp };
         }
         // equal columns with an 12 px gap (the tiles row)
         static Grid Columns(params UIElement[] items)
@@ -446,7 +449,7 @@ namespace HallowNet
         }
         static FrameworkElement Chip(string text)
         {
-            return new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 1, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            return new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 1, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Muted") } };
         }
         static readonly Dictionary<string, ImageSource> iconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
@@ -704,7 +707,7 @@ namespace HallowNet
         // 1.5: "DOWNLOAD  [C]  +47 ms (the internet line) · 21:40" - one per direction, side by side
         FrameworkElement GradeTile(string label, LoadResult r, bool running)
         {
-            var t = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 16, 10), Margin = new Thickness(0, 0, 10, 8), MinWidth = 250 };
+            var t = new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 16, 10), Margin = new Thickness(0, 0, 10, 8), MinWidth = 250 };
             var d = new DockPanel();
             var badge = GradeBadge(r == null ? null : r.Grade, 34); badge.Margin = new Thickness(0, 0, 12, 0);
             if (r == null) badge.Child = new TextBlock { Text = "-", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Ui.Res("Muted"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -815,7 +818,7 @@ namespace HallowNet
             }
             card.Children.Add(Ui.Label("RESULT" + (v.When.Year > 2000 ? " · " + v.When.ToString("HH:mm", Inv) : "")));
             var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var sc = col as SolidColorBrush; var badge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
+            var sc = col as SolidColorBrush; var badge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(16), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
                 Background = sc == null ? Ui.Res("PanelHi") : new SolidColorBrush(Color.FromArgb(40, sc.Color.R, sc.Color.G, sc.Color.B)) };
             var ic = Icons.Make(icon, 20, col); ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Center; badge.Child = ic;
             DockPanel.SetDock(badge, Dock.Left); head.Children.Add(badge);
@@ -898,7 +901,7 @@ namespace HallowNet
             var s3 = new StackPanel(); s3.Children.Add(Ui.Label("DOWNLOAD / UPLOAD (AVERAGE PER MINUTE)"));
             s3.Children.Add(new Graph { Height = 120, Points = n, MinMax = 50, Format = v => v >= 1024 ? (v / 1024).ToString("0.#", Inv) + " MB/s" : Math.Round(v).ToString(Inv) + " KB/s", LeftLabel = "24 h ago", RightLabel = "now", Bands = bands,
                 Series = { new GraphSeries { Values = dn, Stroke = DownBrush, Fill = true, Thickness = 1.2 }, new GraphSeries { Values = up, Stroke = UpBrush, Thickness = 1.2 } } });
-            s3.Children.Add(Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush), Tuple.Create("Game running", (Brush)Pal.Tint(110, "#8F88A0"))));
+            s3.Children.Add(Legend(Tuple.Create("Download", DownBrush), Tuple.Create("Upload", UpBrush), Tuple.Create("Game running", (Brush)Pal.Tint(110, "#8F959F"))));
             sp.Children.Add(Ui.Card(s3));
             
             sp.Children.Add(Ui.Small("Stored on this PC only (%LOCALAPPDATA%\\HallowNet\\history.csv): numbers per minute, no addresses, no names. Never sent anywhere."));

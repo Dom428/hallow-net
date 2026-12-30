@@ -162,7 +162,7 @@ namespace HallowNet
             }
             sp.Children.Add(pills);
             show();
-            sp.Children.Add(new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 10, 0, 0), Child = cmd });
+            sp.Children.Add(new Border { Background = Ui.Res("PanelHi"), CornerRadius = new CornerRadius(9), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 10, 0, 0), Child = cmd });
             var bt = new DockPanel { Margin = new Thickness(0, 20, 0, 0), LastChildFill = false };
             if (current > 0)
             {

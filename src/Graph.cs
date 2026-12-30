@@ -31,7 +31,7 @@ namespace HallowNet
         protected override void OnRender(DrawingContext dc)
         {
             double w = ActualWidth, h = ActualHeight; if (w < 20 || h < 20) return;
-            var grid = GridBrush ?? Pal.B("#2E2639"); var text = TextBrush ?? Pal.B("#8F88A0");
+            var grid = GridBrush ?? Pal.B("#1F2329"); var text = TextBrush ?? Pal.B("#8F959F");
             // v1.1: quieter grid lines (the lighter surface colour)
             double dip = 1; try { dip = VisualTreeHelper.GetDpi(this).PixelsPerDip; } catch { }
             double top = Spark ? 2 : 6, bottom = Spark ? h - 1 : h - (LeftLabel != null ? 18 : 4), left = 0, right = Spark ? w : w - 46;
@@ -43,7 +43,7 @@ namespace HallowNet
             Func<double, double> Y = v => bottom - (bottom - top) * Math.Max(0, Math.Min(1, v / max));
             Func<int, double> X = i => left + (right - left) * (Points <= 1 ? 1 : (double)i / (Points - 1));
             // bands
-            foreach (var b in Bands) dc.DrawRectangle(BandBrush ?? Pal.Tint(34, "#8F88A0"), null, new Rect(X(b.Item1), top, Math.Max(1, X(b.Item2) - X(b.Item1)), bottom - top));
+            foreach (var b in Bands) dc.DrawRectangle(BandBrush ?? Pal.Tint(34, "#8F959F"), null, new Rect(X(b.Item1), top, Math.Max(1, X(b.Item2) - X(b.Item1)), bottom - top));
             // grid + labels on the right
             var pen = new Pen(grid, 1); pen.Freeze();
             int steps = Spark ? -1 : h < 90 ? 1 : 3;
